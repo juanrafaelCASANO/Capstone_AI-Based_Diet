@@ -381,7 +381,7 @@ a{color:inherit;text-decoration:none}
                         <span class="user-badge-icon"><?php echo $badgeIcon; ?></span>
                       <?php endif; ?>
                     </td>
-                    <td><?php echo (int)$row['completed_meals']; ?> meals</td>
+                    <td><?php echo (int)$row['completed_meals']; ?> meal/s</td>
                     <td><strong><?php echo number_format((int)$row['total_calories']); ?></strong> kcal</td>
                   </tr>
                 <?php endforeach; ?>
