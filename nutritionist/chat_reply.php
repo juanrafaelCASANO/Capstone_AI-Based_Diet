@@ -399,10 +399,13 @@ a { color: inherit; text-decoration: none; }
 
 .msg-wrapper.user-row {
   align-items: flex-start !important;
+  justify-content: flex-start !important;
 }
 
-.msg-wrapper.nutritionist-row {
+.msg-wrapper.nutritionist-row,
+.msg-wrapper.kabi-row {
   align-items: flex-end !important;
+  justify-content: flex-end !important;
 }
 
 .message {
@@ -421,9 +424,26 @@ a { color: inherit; text-decoration: none; }
 }
 
 .message.nutritionist-bubble {
-  background: #007aff !important;
+  background: #0d9488 !important;
   color: #ffffff !important;
   border-bottom-right-radius: 4px !important;
+}
+
+.message.kabi-bubble {
+  background: #e6f7f1 !important;
+  color: #0f3a2e !important;
+  border: 1px solid #99e2cb !important;
+  border-bottom-right-radius: 4px !important;
+}
+
+.kabi-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #0f766e;
+  margin-bottom: 4px;
 }
 
 .message, .message *, #chat-box .message *, #chat-box div {
@@ -443,6 +463,7 @@ a { color: inherit; text-decoration: none; }
 }
 .message.user-bubble .msg-meta { color: #666; }
 .message.nutritionist-bubble .msg-meta { color: rgba(255, 255, 255, 0.8); }
+.message.kabi-bubble .msg-meta { color: #4d6b62; }
 
 .chat-input-area {
   padding: 16px 20px;
