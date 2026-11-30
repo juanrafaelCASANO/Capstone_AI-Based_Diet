@@ -14,21 +14,39 @@ $action_error = "";
 
 // Handle status updates securely using direct button actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $appointment_id = $_POST['appointment_id'] ?? 0;
+    $appointment_id = (int)($_POST['appointment_id'] ?? 0);
     $new_status = '';
+    $cancellation_reason = null;
 
     if (isset($_POST['action_confirm'])) {
         $new_status = 'confirmed';
     } elseif (isset($_POST['action_cancel'])) {
         $new_status = 'cancelled';
+        $reason_input = trim($_POST['cancellation_reason'] ?? '');
+        $cancellation_reason = ($reason_input !== '') ? $reason_input : 'Cancelled by nutritionist.';
     } elseif (isset($_POST['action_complete'])) {
         $new_status = 'completed';
     }
 
-    if (!empty($new_status)) {
+    if (!empty($new_status) && $appointment_id > 0) {
         try {
-            $update_stmt = $conn->prepare("UPDATE appointments SET status = ? WHERE id = ? AND nutritionist_id = ?");
-            $update_stmt->execute([$new_status, $appointment_id, $nutritionist_id]);
+            if ($new_status === 'cancelled') {
+                try {
+                    $update_stmt = $conn->prepare("
+                        UPDATE appointments 
+                        SET status = ?, cancellation_reason = ? 
+                        WHERE id = ? AND nutritionist_id = ?
+                    ");
+                    $update_stmt->execute([$new_status, $cancellation_reason, $appointment_id, $nutritionist_id]);
+                } catch (Exception $colErr) {
+                    // Fallback kung hindi pa naka-add ang cancellation_reason column
+                    $update_stmt = $conn->prepare("UPDATE appointments SET status = ? WHERE id = ? AND nutritionist_id = ?");
+                    $update_stmt->execute([$new_status, $appointment_id, $nutritionist_id]);
+                }
+            } else {
+                $update_stmt = $conn->prepare("UPDATE appointments SET status = ? WHERE id = ? AND nutritionist_id = ?");
+                $update_stmt->execute([$new_status, $appointment_id, $nutritionist_id]);
+            }
             $action_success = "Appointment status successfully updated to " . ucfirst($new_status) . "!";
         } catch (Exception $e) {
             $action_error = "Failed to update appointment: " . $e->getMessage();
@@ -45,6 +63,7 @@ try {
             a.appointment_time, 
             a.status, 
             a.notes, 
+            a.cancellation_reason,
             a.created_at,
             u.fullname AS user_name,
             u.email AS user_email
@@ -57,8 +76,30 @@ try {
     $app_stmt->execute([$nutritionist_id]);
     $appointments = $app_stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) {
-    $appointments = [];
-    $action_error = "Error fetching appointments: " . $e->getMessage();
+    try {
+        $app_sql = "
+            SELECT 
+                a.id, 
+                a.appointment_date, 
+                a.appointment_time, 
+                a.status, 
+                a.notes, 
+                NULL AS cancellation_reason,
+                a.created_at,
+                u.fullname AS user_name,
+                u.email AS user_email
+            FROM appointments a
+            JOIN users u ON a.user_id = u.id
+            WHERE a.nutritionist_id = ?
+            ORDER BY a.appointment_date ASC, a.appointment_time ASC
+        ";
+        $app_stmt = $conn->prepare($app_sql);
+        $app_stmt->execute([$nutritionist_id]);
+        $appointments = $app_stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $ex) {
+        $appointments = [];
+        $action_error = "Error fetching appointments: " . $ex->getMessage();
+    }
 }
 
 // Get unread count and pending appointments count for sidebar badges
@@ -210,10 +251,21 @@ a{color:inherit;text-decoration:none}
   border-radius: 12px;
   font-size: 13px;
   color: var(--muted);
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   border: 1px solid var(--border);
 }
 .notes-box strong { color: var(--text); display: block; margin-bottom: 3px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+
+.cancel-reason-box {
+  background: #fef2f2;
+  padding: 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  color: #991b1b;
+  margin-bottom: 16px;
+  border: 1px solid #fecaca;
+}
+.cancel-reason-box strong { color: #b91c1c; display: block; margin-bottom: 3px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
 
 .status-badge {
   display: inline-block;
@@ -269,15 +321,15 @@ a{color:inherit;text-decoration:none}
   grid-column: 1 / -1;
 }
 
-/* LOGOUT MODAL STYLES */
+/* MODAL STYLES */
 .logout-modal-overlay {
   position: fixed; inset: 0; background: rgba(23, 59, 50, 0.5); backdrop-filter: blur(4px);
   display: flex; align-items: center; justify-content: center; z-index: 9999;
-  opacity: 0; visibility: hidden; transition: opacity 0.25s ease, visibility 0.25s ease;
+  opacity: 0; visibility: hidden; transition: opacity 0.25s ease, visibility 0.25s ease; padding: 16px;
 }
 .logout-modal-overlay.active { opacity: 1; visibility: visible; }
 .logout-modal-card {
-  background: #ffffff; width: 90%; max-width: 380px; border-radius: 20px; padding: 28px 24px;
+  background: #ffffff; width: 100%; max-width: 400px; border-radius: 20px; padding: 28px 24px;
   text-align: center; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2); transform: scale(0.85);
   transition: transform 0.25s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
@@ -287,7 +339,15 @@ a{color:inherit;text-decoration:none}
   border-radius: 50%; display: grid; place-items: center; margin: 0 auto 16px;
 }
 .logout-modal-card h3 { margin: 0 0 8px; font-size: 20px; font-weight: 700; color: var(--text); }
-.logout-modal-card p { margin: 0 0 24px; font-size: 14px; color: var(--muted); line-height: 1.5; }
+.logout-modal-card p { margin: 0 0 20px; font-size: 14px; color: var(--muted); line-height: 1.5; }
+.cancel-form-group { text-align: left; margin-bottom: 18px; }
+.cancel-form-group label { display: block; font-size: 12.5px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+.cancel-form-group textarea {
+  width: 100%; min-height: 92px; padding: 11px 13px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--cream); color: var(--text);
+  font-family: inherit; font-size: 13.5px; resize: vertical; outline: none;
+}
+.cancel-form-group textarea:focus { border-color: var(--danger); background: #fff; }
 .logout-modal-actions { display: flex; gap: 12px; }
 .logout-modal-actions .btn-modal-cancel {
   flex: 1; height: 44px; background: var(--cream); color: var(--text); border: 1px solid var(--border);
@@ -297,7 +357,7 @@ a{color:inherit;text-decoration:none}
 .logout-modal-actions .btn-modal-logout {
   flex: 1; height: 44px; background: #b42318; color: #ffffff; border: none; border-radius: 12px;
   font-weight: 650; font-size: 14px; display: inline-flex; align-items: center; justify-content: center;
-  text-decoration: none; transition: background 0.2s, transform 0.2s;
+  text-decoration: none; cursor: pointer; transition: background 0.2s, transform 0.2s;
 }
 .logout-modal-actions .btn-modal-logout:hover { background: #901c12; transform: translateY(-1px); }
 </style>
@@ -389,32 +449,41 @@ a{color:inherit;text-decoration:none}
                   <?php echo htmlspecialchars($app['notes']); ?>
                 </div>
               <?php endif; ?>
+
+              <?php if (strtolower($app['status']) === 'cancelled' && !empty($app['cancellation_reason'])): ?>
+                <div class="cancel-reason-box">
+                  <strong>Cancellation Reason:</strong>
+                  <?php echo htmlspecialchars($app['cancellation_reason']); ?>
+                </div>
+              <?php endif; ?>
             </div>
 
             <div class="card-actions">
-              <form method="POST" style="display: flex; gap: 8px; width: 100%;">
-                <input type="hidden" name="appointment_id" value="<?php echo $app['id']; ?>">
-                
-                <?php if ($app['status'] === 'pending'): ?>
+              <?php if ($app['status'] === 'pending'): ?>
+                <form method="POST" style="display: flex; gap: 8px; width: 100%;">
+                  <input type="hidden" name="appointment_id" value="<?php echo $app['id']; ?>">
                   <button type="submit" name="action_confirm" value="1" class="btn-action btn-confirm" title="Confirm Appointment">
                     <i class="fa-solid fa-check"></i> Confirm
                   </button>
-                  <button type="submit" name="action_cancel" value="1" class="btn-action btn-cancel" title="Cancel Appointment">
+                  <button type="button" class="btn-action btn-cancel" title="Cancel Appointment" onclick="openCancelModal(<?php echo $app['id']; ?>, '<?php echo htmlspecialchars($app['user_name'], ENT_QUOTES); ?>')">
                     <i class="fa-solid fa-xmark"></i> Cancel
                   </button>
-                <?php elseif ($app['status'] === 'confirmed'): ?>
+                </form>
+              <?php elseif ($app['status'] === 'confirmed'): ?>
+                <form method="POST" style="display: flex; gap: 8px; width: 100%;">
+                  <input type="hidden" name="appointment_id" value="<?php echo $app['id']; ?>">
                   <button type="submit" name="action_complete" value="1" class="btn-action btn-complete" title="Mark as Completed">
                     <i class="fa-solid fa-flag-checkered"></i> Complete
                   </button>
-                  <button type="submit" name="action_cancel" value="1" class="btn-action btn-cancel" title="Cancel Appointment">
+                  <button type="button" class="btn-action btn-cancel" title="Cancel Appointment" onclick="openCancelModal(<?php echo $app['id']; ?>, '<?php echo htmlspecialchars($app['user_name'], ENT_QUOTES); ?>')">
                     <i class="fa-solid fa-xmark"></i> Cancel
                   </button>
-                <?php else: ?>
-                  <span style="font-size: 12px; color: var(--muted); text-align: center; width: 100%; padding: 6px;">
-                    Appointment is <?php echo $app['status']; ?>
-                  </span>
-                <?php endif; ?>
-              </form>
+                </form>
+              <?php else: ?>
+                <span style="font-size: 12px; color: var(--muted); text-align: center; width: 100%; padding: 6px;">
+                  Appointment is <?php echo $app['status']; ?>
+                </span>
+              <?php endif; ?>
             </div>
           </div>
         <?php endforeach; ?>
@@ -426,6 +495,26 @@ a{color:inherit;text-decoration:none}
       <?php endif; ?>
     </div>
   </main>
+</div>
+
+<!-- CANCEL APPOINTMENT REASON MODAL -->
+<div id="cancelAppointmentModal" class="logout-modal-overlay">
+  <div class="logout-modal-card">
+    <div class="logout-modal-icon">✕</div>
+    <h3>Cancel Appointment</h3>
+    <p>Provide a reason why you are cancelling <strong id="cancelClientName">this client's</strong> consultation so they know.</p>
+    <form method="POST">
+      <input type="hidden" name="appointment_id" id="cancelAppointmentId">
+      <div class="cancel-form-group">
+        <label for="cancellationReasonInput">Cancellation Notes / Reason</label>
+        <textarea id="cancellationReasonInput" name="cancellation_reason" placeholder="e.g., Schedule conflict, emergency consultation, please rebook on another time..." required></textarea>
+      </div>
+      <div class="logout-modal-actions">
+        <button type="button" class="btn-modal-cancel" onclick="closeCancelModal();">Keep Booking</button>
+        <button type="submit" name="action_cancel" value="1" class="btn-modal-logout">Confirm Cancel</button>
+      </div>
+    </form>
+  </div>
 </div>
 
 <!-- LOGOUT MODAL -->
@@ -442,6 +531,26 @@ a{color:inherit;text-decoration:none}
 </div>
 
 <script>
+function openCancelModal(appointmentId, clientName) {
+  document.getElementById('cancelAppointmentId').value = appointmentId;
+  document.getElementById('cancelClientName').textContent = clientName + "'s";
+  document.getElementById('cancellationReasonInput').value = '';
+  document.getElementById('cancelAppointmentModal').classList.add('active');
+  setTimeout(() => {
+    document.getElementById('cancellationReasonInput').focus();
+  }, 150);
+}
+
+function closeCancelModal() {
+  document.getElementById('cancelAppointmentModal').classList.remove('active');
+}
+
+document.getElementById('cancelAppointmentModal').addEventListener('click', function(e) {
+  if (e.target === this) {
+    closeCancelModal();
+  }
+});
+
 function showLogoutModal() {
   document.getElementById('logoutModal').classList.add('active');
 }

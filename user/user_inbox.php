@@ -92,7 +92,7 @@ try {
     $unread_count = 0;
 }
 
-// Kunin ang mga appointments ng user kasama ang check per appointment_id
+// Kunin ang mga appointments ng user kasama ang cancellation_reason at check per appointment_id
 $user_appointments = [];
 $debug_error = "";
 try {
@@ -104,6 +104,7 @@ try {
             a.appointment_time, 
             a.status, 
             a.notes, 
+            a.cancellation_reason,
             a.created_at,
             COALESCE(n.fullname, 'Nutritionist') AS nutritionist_name,
             (SELECT COUNT(*) FROM nutritionist_reviews r WHERE r.appointment_id = a.id) AS has_reviewed
@@ -124,6 +125,7 @@ try {
                 a.appointment_time, 
                 a.status, 
                 a.notes, 
+                NULL AS cancellation_reason,
                 a.created_at,
                 COALESCE(n.fullname, 'Nutritionist') AS nutritionist_name,
                 0 AS has_reviewed
@@ -336,6 +338,16 @@ a{color:inherit;text-decoration:none}
 .user-app-details { font-size: 13px; color: var(--muted); display: grid; gap: 6px; margin-bottom: 12px; }
 .user-app-details i { color: var(--green); width: 16px; text-align: center; }
 .user-app-notes { background: var(--cream); padding: 10px; border-radius: 10px; font-size: 12.5px; color: var(--muted); border: 1px solid var(--border); }
+.user-app-cancel-reason {
+  margin-top: 10px;
+  background: #fef2f2;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+.user-app-cancel-reason strong { color: #b91c1c; }
 
 .btn-rate-review {
   margin-top: 14px; width: 100%; height: 38px; background: #fef3c7; color: #b45309; border: 1px solid #fde68a;
@@ -601,6 +613,12 @@ a{color:inherit;text-decoration:none}
                 </div>
                 <?php if (!empty($app['notes'])): ?>
                   <div class="user-app-notes"><strong>Notes:</strong> <?php echo htmlspecialchars($app['notes']); ?></div>
+                <?php endif; ?>
+                <?php if (strtolower($app['status']) === 'cancelled' && !empty($app['cancellation_reason'])): ?>
+                  <div class="user-app-cancel-reason">
+                    <strong><i class="fa-solid fa-circle-info"></i> Cancellation Reason:</strong>
+                    <?php echo htmlspecialchars($app['cancellation_reason']); ?>
+                  </div>
                 <?php endif; ?>
               </div>
 
