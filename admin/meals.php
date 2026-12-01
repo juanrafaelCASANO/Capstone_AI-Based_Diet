@@ -835,6 +835,8 @@ select {
     background: #f1f5f9;
 
     border: 1px solid #e2e8f0;
+
+    flex-shrink: 0;
 }
 
 .no-photo {
@@ -1887,7 +1889,14 @@ select {
                         $row['description'] ?? '';
 
                     $photo =
-                        $row['photo'] ?? '';
+                        trim((string)($row['photo'] ?? ''));
+
+                    $photoSrc = '';
+                    if ($photo !== '') {
+                        $photoSrc = preg_match('#^https?://#i', $photo)
+                            ? $photo
+                            : '../' . ltrim($photo, '/');
+                    }
 
                     ?>
 
@@ -1906,13 +1915,17 @@ select {
                             <div class="meal-info">
 
 
-                                <?php if (!empty($photo)): ?>
+                                <?php if ($photoSrc !== ''): ?>
 
                                     <img
-                                        src="../<?= htmlspecialchars($photo) ?>"
+                                        src="<?= htmlspecialchars($photoSrc) ?>"
                                         class="meal-photo"
                                         alt="<?= htmlspecialchars($title) ?>"
+                                        onerror="this.onerror=null;this.style.display='none';if(this.nextElementSibling){this.nextElementSibling.style.display='flex';}"
                                     >
+                                    <div class="meal-photo no-photo" style="display:none;">
+                                        <i class="fa-solid fa-utensils"></i>
+                                    </div>
 
                                 <?php else: ?>
 
@@ -2393,20 +2406,28 @@ function viewMeal(
         );
 
 
-    if (photo) {
+    if (photo && photo.trim() !== '') {
 
-        image.src =
-            '../' + photo;
+        const cleanPhoto = photo.trim();
+        const isFullUrl = /^https?:\/\//i.test(cleanPhoto);
 
-        image.style.display =
-            'block';
+        image.onerror = function() {
+            image.onerror = null;
+            image.style.display = 'none';
+        };
+
+        image.src = isFullUrl
+            ? cleanPhoto
+            : '../' + cleanPhoto.replace(/^\/+/, '');
+
+        image.style.display = 'block';
 
     }
 
     else {
 
-        image.style.display =
-            'none';
+        image.removeAttribute('src');
+        image.style.display = 'none';
 
     }
 

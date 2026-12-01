@@ -20,8 +20,11 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos'):
     ), '/');
 
     $serviceKey = (string)(
-        getenv('SUPABASE_SERVICE_KEY')
-        ?: ($_ENV['SUPABASE_SERVICE_KEY'] ?? (defined('SUPABASE_SERVICE_KEY') ? SUPABASE_SERVICE_KEY : ''))
+        getenv('SUPABASE_KEY')
+        ?: ($_ENV['SUPABASE_KEY'] ?? (defined('SUPABASE_KEY') ? SUPABASE_KEY : (
+            getenv('SUPABASE_SERVICE_KEY')
+            ?: ($_ENV['SUPABASE_SERVICE_KEY'] ?? (defined('SUPABASE_SERVICE_KEY') ? SUPABASE_SERVICE_KEY : ''))
+        )))
     );
 
     if ($supabaseUrl === '' || $serviceKey === '' || empty($file['tmp_name'])) {
