@@ -31,12 +31,11 @@ if (!$nutri) {
 $nutri_lat = floatval($nutri['latitude'] ?? 14.3498);
 $nutri_lng = floatval($nutri['longitude'] ?? 121.0794);
 
-// Kunin ang impormasyon ng user kasama ang body info at dietary details kung mayroon man
+// Kunin ang impormasyon ng user kasama ang body info, diet_type, at allergies
 $user_data = null;
 $queries = [
-    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, dietary_preference, allergies FROM users WHERE id = ?",
-    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, dietary_preference, food_allergies AS allergies FROM users WHERE id = ?",
-    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, dietary_preference FROM users WHERE id = ?",
+    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, diet_type, allergies FROM users WHERE id = ?",
+    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, diet_type FROM users WHERE id = ?",
     "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal FROM users WHERE id = ?"
 ];
 
@@ -50,7 +49,7 @@ foreach ($queries as $sqlQuery) {
             break;
         }
     } catch (Exception $e) {
-        // Subukan ang susunod na query kung may column name na magkaiba
+        // Subukan ang susunod na query kung may column na wala sa table
     }
 }
 
@@ -72,9 +71,9 @@ $client_height = $user_data['height'] ?? 'N/A';
 $client_weight = $user_data['weight'] ?? 'N/A';
 $client_goal = $user_data['goal'] ?? 'N/A';
 
-// Dietary Preference at Food Allergies / Restrictions ng User
-$raw_dietary = trim((string)($user_data['dietary_preference'] ?? ''));
-$client_dietary = $raw_dietary !== '' ? $raw_dietary : 'None specified';
+// Diet Type at Food Allergies / Intolerances ng User mula sa `users` table
+$raw_diet_type = trim((string)($user_data['diet_type'] ?? ''));
+$client_diet_type = $raw_diet_type !== '' ? $raw_diet_type : 'None specified';
 
 $raw_allergies = trim((string)($user_data['allergies'] ?? ''));
 $client_allergies = $raw_allergies !== '' ? $raw_allergies : 'None listed';
@@ -694,7 +693,7 @@ a { color: inherit; text-decoration: none; }
             <div><span>Weight:</span> <strong><?php echo htmlspecialchars($client_weight); ?> kg</strong></div>
             <div><span>Goal:</span> <strong><?php echo htmlspecialchars($client_goal); ?></strong></div>
             <div class="dietary-divider"></div>
-            <div><span>Dietary:</span> <strong><?php echo htmlspecialchars($client_dietary); ?></strong></div>
+            <div><span>Diet Type:</span> <strong><?php echo htmlspecialchars($client_diet_type); ?></strong></div>
             <div><span>Allergies:</span> <strong><?php echo htmlspecialchars($client_allergies); ?></strong></div>
           </div>
 
@@ -1002,4 +1001,3 @@ fetchMessages();
 </script>
 </body>
 </html>
-```[cite: 22, 23, 24]
