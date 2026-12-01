@@ -1,5 +1,12 @@
 <?php
 session_start();
+
+// Subukang itaas ang PHP upload at POST limits para sa 5-10MB files
+@ini_set('upload_max_filesize', '10M');
+@ini_set('post_max_size', '12M');
+@ini_set('memory_limit', '128M');
+@ini_set('max_execution_time', '60');
+
 require_once '../config.php';
 
 if (!isset($_SESSION['user_id'])) {
@@ -7,8 +14,114 @@ if (!isset($_SESSION['user_id'])) {
     exit();
 }
 
+const MAX_MEAL_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB
+
 $nutri_id = $_SESSION['user_id'];
 $message = "";
+
+/**
+ * Nag-a-upload ng meal photo sa Supabase Storage bucket at nagbabalik ng public URL.
+ * Kapag may error, nilalagyan nito ang $errorDetail para malinaw kung ano ang nangyari.
+ */
+function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', ?string &$errorDetail = null): string {
+    $errorDetail = null;
+
+    $supabaseUrl = rtrim((string)(
+        getenv('SUPABASE_URL')
+        ?: ($_ENV['SUPABASE_URL'] ?? (defined('SUPABASE_URL') ? SUPABASE_URL : ''))
+    ), '/');
+
+    $serviceKey = (string)(
+        getenv('SUPABASE_KEY')
+        ?: ($_ENV['SUPABASE_KEY'] ?? (defined('SUPABASE_KEY') ? SUPABASE_KEY : (
+            getenv('SUPABASE_SERVICE_KEY')
+            ?: ($_ENV['SUPABASE_SERVICE_KEY'] ?? (defined('SUPABASE_SERVICE_KEY') ? SUPABASE_SERVICE_KEY : ''))
+        )))
+    );
+
+    if ($supabaseUrl === '' || $serviceKey === '') {
+        $errorDetail = "Hindi naka-set ang SUPABASE_URL o SUPABASE_KEY sa environment.";
+        return '';
+    }
+
+    if (empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
+        $errorDetail = "Walang valid na temporary uploaded file na natanggap.";
+        return '';
+    }
+
+    if (!function_exists('curl_init')) {
+        $errorDetail = "Hindi naka-enable ang PHP cURL extension sa server.";
+        return '';
+    }
+
+    $ext = strtolower(pathinfo($file['name'] ?? 'meal.jpg', PATHINFO_EXTENSION));
+    $allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+    if (!in_array($ext, $allowedExt, true)) {
+        $ext = 'jpg';
+    }
+
+    $objectName = 'meal_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+    $uploadUrl  = $supabaseUrl . '/storage/v1/object/' . rawurlencode($bucket) . '/' . rawurlencode($objectName);
+
+    $fileData = @file_get_contents($file['tmp_name']);
+    if ($fileData === false) {
+        $errorDetail = "Hindi mabasa ang uploaded file mula sa temporary folder.";
+        return '';
+    }
+
+    $mimeType = 'image/jpeg';
+    if (function_exists('finfo_open')) {
+        $finfo = @finfo_open(FILEINFO_MIME_TYPE);
+        if ($finfo) {
+            $detected = @finfo_file($finfo, $file['tmp_name']);
+            if (is_string($detected) && $detected !== '') {
+                $mimeType = $detected;
+            }
+            @finfo_close($finfo);
+        }
+    } elseif (function_exists('mime_content_type')) {
+        $detected = @mime_content_type($file['tmp_name']);
+        if (is_string($detected) && $detected !== '') {
+            $mimeType = $detected;
+        }
+    }
+
+    $ch = curl_init($uploadUrl);
+    curl_setopt_array($ch, [
+        CURLOPT_CUSTOMREQUEST  => 'POST',
+        CURLOPT_POSTFIELDS     => $fileData,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 45,
+        CURLOPT_HTTPHEADER     => [
+            'Authorization: Bearer ' . $serviceKey,
+            'apikey: ' . $serviceKey,
+            'Content-Type: ' . $mimeType,
+            'x-upsert: true',
+        ],
+    ]);
+
+    $response = curl_exec($ch);
+    $curlErr  = curl_error($ch);
+    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($response === false) {
+        $errorDetail = "cURL error sa Supabase Storage: " . ($curlErr !== '' ? $curlErr : 'Unknown error');
+        return '';
+    }
+
+    if ($httpCode >= 200 && $httpCode < 300) {
+        return $supabaseUrl . '/storage/v1/object/public/' . rawurlencode($bucket) . '/' . rawurlencode($objectName);
+    }
+
+    $decoded = json_decode((string)$response, true);
+    $apiMsg = is_array($decoded)
+        ? (string)($decoded['message'] ?? $decoded['error'] ?? $response)
+        : trim((string)$response);
+
+    $errorDetail = "Supabase Storage HTTP {$httpCode}: " . ($apiMsg !== '' ? $apiMsg : 'Upload rejected');
+    return '';
+}
 
 // Kunin ang badge counts para sa sidebar
 $unread_count = 0;
@@ -33,31 +146,62 @@ if (isset($_POST['add_meal'])) {
     $goal = $_POST['goal'] ?? 'Balanced';
     $calories = (int)($_POST['calories'] ?? 0);
     $photo_path = "";
-    
-    if (!empty($_FILES['photo']['name'])) {
-        $target_dir = "../uploads/meals/";
-        if (!is_dir($target_dir)) {
-            mkdir($target_dir, 0777, true);
+    $uploadWarning = "";
+
+    $hasSelectedPhoto = !empty($_FILES['photo']['name']);
+    $uploadErrorCode  = (int)($_FILES['photo']['error'] ?? UPLOAD_ERR_NO_FILE);
+    $uploadedSize     = (int)($_FILES['photo']['size'] ?? 0);
+
+    if ($hasSelectedPhoto && $uploadErrorCode === UPLOAD_ERR_OK) {
+        if ($uploadedSize > MAX_MEAL_PHOTO_BYTES) {
+            $uploadWarning = "Lumampas sa 10 MB limit ang napiling meal photo.";
+        } else {
+            $supabaseErr = null;
+            $photo_path = uploadMealPhotoToSupabase($_FILES['photo'], 'meal-photos', $supabaseErr);
+
+            if ($photo_path === '') {
+                $target_dir = "../uploads/meals/";
+                if (!is_dir($target_dir)) {
+                    @mkdir($target_dir, 0777, true);
+                }
+
+                $file_name = time() . "_" . preg_replace("/[^A-Za-z0-9._-]/", "_", basename($_FILES["photo"]["name"]));
+                $target_file = $target_dir . $file_name;
+
+                if (@move_uploaded_file($_FILES["photo"]["tmp_name"], $target_file)) {
+                    $photo_path = "uploads/meals/" . $file_name;
+                    $uploadWarning = "Na-save sa local folder ang image dahil nag-fail ang Supabase Storage upload (" . ($supabaseErr ?? 'check bucket/key') . "). Hindi ito magiging persistent kung mag-restart ang server.";
+                } else {
+                    $uploadWarning = "Hindi na-upload ang image: " . ($supabaseErr ?? 'Unknown upload failure');
+                }
+            }
         }
-        
-        $file_name = time() . "_" . basename($_FILES["photo"]["name"]);
-        $target_file = $target_dir . $file_name;
-        
-        if (move_uploaded_file($_FILES["photo"]["tmp_name"], $target_file)) {
-            $photo_path = "uploads/meals/" . $file_name;
+    } elseif ($hasSelectedPhoto && $uploadErrorCode !== UPLOAD_ERR_NO_FILE) {
+        if ($uploadErrorCode === UPLOAD_ERR_INI_SIZE || $uploadErrorCode === UPLOAD_ERR_FORM_SIZE) {
+            $uploadWarning = "Masyadong malaki ang file para sa kasalukuyang server limit (maximum 10 MB). Subukang pumili ng mas magaan na larawan.";
+        } else {
+            $uploadWarning = "File upload error code: {$uploadErrorCode}.";
         }
     }
 
-    $id_stmt = $conn->query("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM meal_plans");
-    $next_id = $id_stmt->fetchColumn();
+    if ($uploadWarning === '') {
+        try {
+            $id_stmt = $conn->query("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM meal_plans");
+            $next_id = (int)$id_stmt->fetchColumn();
 
-    $stmt = $conn->prepare("INSERT INTO meal_plans (id, title, description, goal, calories, photo) VALUES (?, ?, ?, ?, ?, ?)");
-    
-    if ($stmt->execute([$next_id, $title, $description, $goal, $calories, $photo_path])) {
-        header("Location: dashboard.php?msg=added");
-        exit();
+            $stmt = $conn->prepare("INSERT INTO meal_plans (id, title, description, goal, calories, photo) VALUES (?, ?, ?, ?, ?, ?)");
+
+            if ($stmt->execute([$next_id, $title, $description, $goal, $calories, $photo_path])) {
+                header("Location: dashboard.php?msg=added");
+                exit();
+            } else {
+                $message = "Error occurred while adding meal.";
+            }
+        } catch (PDOException $e) {
+            $message = "Database error: " . $e->getMessage();
+        }
     } else {
-        $message = "Error occurred while adding meal.";
+        $message = $uploadWarning;
     }
 }
 ?>
@@ -128,6 +272,7 @@ if (isset($_POST['add_meal'])) {
         
         .form-group { margin-bottom: 16px; }
         .form-group label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+        .field-hint { display: block; font-size: 11.5px; color: #64748b; margin-top: 6px; }
         .form-group input, .form-group select, .form-group textarea {
             width: 100%; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); font-size: 14px; font-family: inherit; outline: none; transition: .2s;
         }
@@ -136,8 +281,9 @@ if (isset($_POST['add_meal'])) {
         }
         .btn { background: var(--teal); color: #fff; border: none; padding: 12px; width: 100%; border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 15px; margin-top: 10px; transition: .2s; }
         .btn:hover { background: #0f766e; }
+        .btn:disabled { opacity: 0.7; cursor: not-allowed; }
         .btn-back { display: block; text-align: center; margin-top: 15px; color: #64748b; text-decoration: none; font-size: 14px; }
-        .alert-error { color: #dc2626; background: #fef2f2; padding: 12px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+        .alert-error { color: #dc2626; background: #fef2f2; border: 1px solid #fecaca; padding: 12px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; line-height: 1.45; }
 
         .preview-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px; box-shadow: 0 10px 25px rgba(0,0,0,0.03); }
         .preview-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; border-bottom: 1px solid #eef2f7; padding-bottom: 12px; }
@@ -244,7 +390,8 @@ if (isset($_POST['add_meal'])) {
                 <div class="alert-error"><?= htmlspecialchars($message) ?></div>
             <?php endif; ?>
 
-            <form method="POST" enctype="multipart/form-data">
+            <form id="nutriMealForm" method="POST" enctype="multipart/form-data">
+                <input type="hidden" name="add_meal" value="1">
                 <div class="form-group">
                     <label>Meal Title</label>
                     <input type="text" id="inputTitle" name="title" required placeholder="e.g. Keto Breakfast">
@@ -270,11 +417,12 @@ if (isset($_POST['add_meal'])) {
                 </div>
                 
                 <div class="form-group">
-                    <label>Meal Photo</label>
+                    <label>Meal Photo (Up to 10 MB)</label>
                     <input type="file" id="inputPhoto" name="photo" accept="image/*">
+                    <span class="field-hint">Supported: JPG, PNG, WEBP, GIF (up to 10 MB). Large photos are auto-optimized if needed.</span>
                 </div>
                 
-                <button type="submit" name="add_meal" class="btn">Save Meal Plan</button>
+                <button type="submit" id="saveNutriMealBtn" class="btn">Save Meal Plan</button>
                 <a href="dashboard.php" class="btn-back">Cancel</a>
             </form>
         </div>
@@ -324,6 +472,9 @@ if (isset($_POST['add_meal'])) {
 </div>
 
 <script>
+    const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+    const TARGET_UPLOAD_BYTES = 1.5 * 1024 * 1024; // ~1.5 MB safe threshold for strict hosts
+
     function showLogoutModal() {
       document.getElementById('logoutModal').classList.add('active');
     }
@@ -338,6 +489,8 @@ if (isset($_POST['add_meal'])) {
       }
     });
 
+    const nutriMealForm = document.getElementById('nutriMealForm');
+    const saveNutriMealBtn = document.getElementById('saveNutriMealBtn');
     const inputTitle = document.getElementById('inputTitle');
     const inputGoal = document.getElementById('inputGoal');
     const inputCalories = document.getElementById('inputCalories');
@@ -350,6 +503,71 @@ if (isset($_POST['add_meal'])) {
     const previewDesc = document.getElementById('previewDesc');
     const previewImg = document.getElementById('previewImg');
     const previewPlaceholder = document.getElementById('previewPlaceholder');
+
+    function optimizeImageIfNeeded(file) {
+      return new Promise((resolve) => {
+        if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/gif') {
+          resolve(file);
+          return;
+        }
+
+        if (file.size <= TARGET_UPLOAD_BYTES) {
+          resolve(file);
+          return;
+        }
+
+        const img = new Image();
+        const reader = new FileReader();
+
+        reader.onload = (e) => {
+          img.onload = () => {
+            const maxDim = 1600;
+            let width = img.width;
+            let height = img.height;
+
+            if (width > maxDim || height > maxDim) {
+              if (width >= height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
+            }
+
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(file);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, width, height);
+
+            const mime = file.type === 'image/png' ? 'image/jpeg' : file.type;
+            canvas.toBlob((blob) => {
+              if (!blob || blob.size >= file.size) {
+                resolve(file);
+                return;
+              }
+              const baseName = file.name.replace(/\.[^.]+$/, '');
+              const newExt = mime === 'image/webp' ? 'webp' : 'jpg';
+              const optimizedFile = new File([blob], `${baseName}.${newExt}`, {
+                type: mime,
+                lastModified: Date.now(),
+              });
+              resolve(optimizedFile);
+            }, mime, 0.82);
+          };
+          img.onerror = () => resolve(file);
+          img.src = e.target.result;
+        };
+
+        reader.onerror = () => resolve(file);
+        reader.readAsDataURL(file);
+      });
+    }
 
     inputTitle.addEventListener('input', () => {
         previewTitle.textContent = inputTitle.value.trim() || 'Untitled Meal';
@@ -371,6 +589,14 @@ if (isset($_POST['add_meal'])) {
     inputPhoto.addEventListener('change', function() {
         const file = this.files[0];
         if (file) {
+            if (file.size > MAX_BYTES) {
+                alert('Ang napiling larawan ay lampas sa 10 MB limit.');
+                this.value = '';
+                previewImg.src = '';
+                previewImg.style.display = 'none';
+                previewPlaceholder.style.display = 'block';
+                return;
+            }
             const reader = new FileReader();
             reader.onload = function(e) {
                 previewImg.src = e.target.result;
@@ -384,6 +610,34 @@ if (isset($_POST['add_meal'])) {
             previewPlaceholder.style.display = 'block';
         }
     });
+
+    if (nutriMealForm) {
+        nutriMealForm.addEventListener('submit', async function(e) {
+            const file = inputPhoto && inputPhoto.files && inputPhoto.files[0];
+            if (!file) return;
+
+            if (file.size > MAX_BYTES) {
+                e.preventDefault();
+                alert('Ang napiling larawan ay lampas sa 10 MB limit.');
+                return;
+            }
+
+            if (file.size > TARGET_UPLOAD_BYTES) {
+                e.preventDefault();
+                if (saveNutriMealBtn) {
+                    saveNutriMealBtn.disabled = true;
+                    saveNutriMealBtn.textContent = 'Preparing Photo...';
+                }
+
+                const processedFile = await optimizeImageIfNeeded(file);
+                const dt = new DataTransfer();
+                dt.items.add(processedFile);
+                inputPhoto.files = dt.files;
+
+                nutriMealForm.submit();
+            }
+        });
+    }
 </script>
 
 </body>
