@@ -47,13 +47,25 @@ function sendTextBeeSMS($phoneNumber, $message) {
     return $response;
 }
 
+function nutritionistHasColumn($conn, $columnName) {
+    try {
+        $stmt = $conn->prepare("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'nutritionist' AND column_name = ?");
+        $stmt->execute([$columnName]);
+        return (int)$stmt->fetchColumn() > 0;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
 // ======================================================
-// ACTIONS: ADD EXPERT (Multiple Files Support)
+// ACTIONS: ADD EXPERT (Multiple Files Support + Address & Location)
 // ======================================================
 if (isset($_POST['add_expert'])) {
     $fullname = trim($_POST['fullname'] ?? '');
     $email = trim($_POST['email'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
+    $address = trim($_POST['address'] ?? '');
+    $location = trim($_POST['location'] ?? '');
     $password = $_POST['password'] ?? '';
     $confirm_password = $_POST['confirm_password'] ?? '';
     $certification = trim($_POST['certification'] ?? '');
@@ -61,6 +73,8 @@ if (isset($_POST['add_expert'])) {
 
     if (empty($fullname)) $errors[] = "Full name is required.";
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = "Valid email is required.";
+    if (empty($address)) $errors[] = "Address is required.";
+    if (empty($location)) $errors[] = "Location is required.";
     if (strlen($password) < 6) $errors[] = "Password must be at least 6 characters.";
     if ($password !== $confirm_password) $errors[] = "Passwords do not match.";
     if (empty($_FILES['profile_pic']['name'])) $errors[] = "Profile picture is required.";
@@ -80,7 +94,7 @@ if (isset($_POST['add_expert'])) {
         foreach ($_FILES['document']['name'] as $key => $name) {
             if ($_FILES['document']['error'][$key] === UPLOAD_ERR_OK) {
                 $doc_filename = time() . "_" . $key . "_" . preg_replace("/[^a-zA-Z0-9.]/", "_", basename($name));
-                if (move_uploaded_file($_FILES['document']['tmp_name'][$key], $doc_dir . $doc_filename)) {
+                if (move_uploaded_file($_FILES["document"]["tmp_name"][$key], $doc_dir . $doc_filename)) {
                     $uploaded_docs[] = $doc_filename;
                 }
             }
@@ -91,9 +105,24 @@ if (isset($_POST['add_expert'])) {
                 $hashed_password = password_hash($password, PASSWORD_DEFAULT);
                 $documents_json = json_encode($uploaded_docs);
 
-                $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')");
-                
-                if ($stmt->execute([$fullname, $pic_filename, $email, $phone, $hashed_password, $certification, $experience, $documents_json])) {
+                $hasAddressCol = nutritionistHasColumn($conn, 'address');
+                $hasLocationCol = nutritionistHasColumn($conn, 'location');
+
+                if ($hasAddressCol && $hasLocationCol) {
+                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, address, location, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
+                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $address, $location, $hashed_password, $certification, $experience, $documents_json]);
+                } elseif ($hasAddressCol) {
+                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, address, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
+                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $address, $hashed_password, $certification, $experience, $documents_json]);
+                } elseif ($hasLocationCol) {
+                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, location, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
+                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $location, $hashed_password, $certification, $experience, $documents_json]);
+                } else {
+                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')");
+                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $hashed_password, $certification, $experience, $documents_json]);
+                }
+
+                if ($ok) {
                     header("Location: manage_account.php?msg=success");
                     exit();
                 } else {
@@ -148,7 +177,7 @@ if (isset($_GET['reject_id'])) {
     exit();
 }
 
-// Handle Deactivation with Reason & SMS Notification (NAAYOS ANG ACTOR_ID AT ACTOR_ROLE ERROR)
+// Handle Deactivation with Reason & SMS Notification
 if (isset($_POST['confirm_deactivate'])) {
     $id = (int)$_POST['deactivate_id'];
     $category = trim($_POST['deactivation_reason_category'] ?? 'Policy Violation');
@@ -171,7 +200,6 @@ if (isset($_POST['confirm_deactivate'])) {
         }
 
         if (tableExists($conn, 'activity_logs')) {
-            // Isinama ang actor_id at actor_role para masunod ang NOT NULL constraints ng database[cite: 14]
             $logStmt = $conn->prepare("INSERT INTO activity_logs (actor_id, actor_role, action, description, created_at) VALUES (?, ?, ?, ?, NOW())");
             $logStmt->execute([$admin_id, 'admin', 'Deactivated Nutritionist', "Admin deactivated nutritionist {$nutri['fullname']}. Reason: {$category} - {$remarks}"]);
         }
@@ -211,7 +239,7 @@ if (isset($_GET['toggle_status']) && isset($_GET['id'])) {
 $experts = []; $db_error = null;
 
 try {
-    $stmt = $conn->query("SELECT id, fullname, email, phone, certification, experience, status, profile_pic, document FROM nutritionist ORDER BY id DESC");
+    $stmt = $conn->query("SELECT * FROM nutritionist ORDER BY id DESC");
     $experts = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $db_error = $e->getMessage();
@@ -292,6 +320,7 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
         .stats-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin-bottom: 25px; }
         .stat-card { position: relative; overflow: hidden; background: rgba(255,255,255,.88); border: 1px solid rgba(226,232,240,.8); border-radius: 17px; padding: 20px; box-shadow: 0 8px 25px rgba(15,23,42,.05); transition: .3s; }
         .stat-card:hover { transform: translateY(-4px); box-shadow: 0 14px 30px rgba(15,23,42,.09); }
+        .stat-card::after { content: ""; position: absolute; width: 80px; height: 80px; right: -25px; bottom: -25px; border-radius: 50%; background: rgba(37,99,235,.06); }
         .stat-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
         .stat-icon { width: 42px; height: 42px; display: flex; align-items: center; justify-content: center; border-radius: 12px; font-size: 17px; }
         .icon-blue { background: #eff6ff; color: #2563eb; }
@@ -684,6 +713,18 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
                 <div class="form-group full-width"><label>Full Name</label><input type="text" name="fullname" placeholder="e.g. Dr. Jane Doe" required></div>
                 <div class="form-group"><label>Email Address</label><input type="email" name="email" placeholder="name@example.com" required></div>
                 <div class="form-group"><label>Phone Number (11 digits)</label><input type="text" name="phone" placeholder="09123456789" required></div>
+
+                <div class="form-group full-width">
+                    <label>Address & Location Pin</label>
+                    <div style="display: flex; gap: 10px; align-items: center;">
+                        <input type="text" id="expertAddressInput" name="address" placeholder="e.g. Biñan, Laguna" required style="flex: 1;">
+                        <button type="button" onclick="openPinMapModal()" style="height: 42px; padding: 0 16px; border-radius: 9px; border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857; font-weight: 700; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;">
+                            <i class="fa-solid fa-map-location-dot"></i> Pin Map
+                        </button>
+                    </div>
+                    <input type="text" id="expertLocationInput" name="location" placeholder="Pinned coordinates (e.g. 14.3419, 121.0804)" readonly required style="margin-top: 8px; background: #f8fafc; font-size: 12.5px; color: #475569;">
+                </div>
+
                 <div class="form-group">
                     <label>Password</label>
                     <div class="password-box">
@@ -705,6 +746,32 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
                 <div class="form-group full-width"><button type="submit" name="add_expert" class="submit-btn">Create Expert Account</button></div>
             </div>
         </form>
+    </div>
+</div>
+
+<!-- PIN MAP MODAL -->
+<div class="modal" id="pinMapModal" style="z-index: 1060;">
+    <div class="modal-box" style="max-width: 680px;">
+        <div class="modal-header">
+            <h3>Pin Expert Location on Map</h3>
+            <button type="button" class="close-modal" onclick="closePinMapModal()"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <p style="font-size: 13px; color: #64748b; margin-bottom: 12px;">
+            I-click o i-drag ang pin sa mapa para makuha ang address at coordinates.
+        </p>
+        <div id="expertMapCanvas" style="width: 100%; height: 320px; border-radius: 12px; border: 1px solid #cbd5e1; background: #f1f5f9; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 13px; margin-bottom: 14px;">
+            Loading map...
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; margin-bottom: 14px;">
+            <input type="text" id="mapSelectedAddress" placeholder="Address will appear here..." style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px;">
+            <button type="button" onclick="useCurrentGpsLocation()" style="height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; color: #1e293b; font-weight: 600; font-size: 12.5px; cursor: pointer;">
+                <i class="fa-solid fa-location-crosshairs"></i> My GPS
+            </button>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 10px;">
+            <button type="button" class="confirm-btn-cancel" onclick="closePinMapModal()" style="flex: 0 0 auto; padding: 0 18px;">Cancel</button>
+            <button type="button" class="submit-btn" onclick="confirmPinnedLocation()" style="width: auto; margin-top: 0; padding: 0 20px; height: 44px;">Use Pinned Location</button>
+        </div>
     </div>
 </div>
 
@@ -864,6 +931,7 @@ document.getElementById('addModal').addEventListener('click', function(e) { if (
 document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
         closeModal();
+        closePinMapModal();
         closeCredentialsModal();
         closeConfirmModal();
         closeDeactivateModal();
@@ -883,6 +951,165 @@ function togglePasswordVisibility(fieldId, iconElement) {
         iconElement.classList.add("fa-eye");
     }
 }
+
+/* ======================================================
+   PIN MAP MODAL LOGIC
+====================================================== */
+let leafletLoaded = false;
+let expertMap = null;
+let expertMarker = null;
+let pinnedLatLng = { lat: 14.3419, lng: 121.0804 };
+const maptilerKey = <?= json_encode(getenv('MAPTILER_API_KEY') ?: ($_ENV['MAPTILER_API_KEY'] ?? (defined('MAPTILER_API_KEY') ? MAPTILER_API_KEY : ''))) ?>;
+
+function loadLeafletOnce() {
+    return new Promise((resolve) => {
+        if (window.L) {
+            leafletLoaded = true;
+            resolve(true);
+            return;
+        }
+        if (!document.getElementById('leafletCss')) {
+            const link = document.createElement('link');
+            link.id = 'leafletCss';
+            link.rel = 'stylesheet';
+            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+            document.head.appendChild(link);
+        }
+        if (leafletLoaded) {
+            const check = setInterval(() => {
+                if (window.L) { clearInterval(check); resolve(true); }
+            }, 100);
+            return;
+        }
+        leafletLoaded = true;
+        const script = document.createElement('script');
+        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+        script.onload = () => resolve(true);
+        script.onerror = () => resolve(false);
+        document.body.appendChild(script);
+    });
+}
+
+async function reverseGeocodeCoords(lat, lng) {
+    const addrField = document.getElementById('mapSelectedAddress');
+    if (addrField && !addrField.value.trim()) {
+        addrField.value = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+    }
+    try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.display_name && addrField) {
+            addrField.value = data.display_name;
+        }
+    } catch (_) {}
+}
+
+function setPinPosition(lat, lng, shouldGeocode = true) {
+    pinnedLatLng = { lat: Number(lat), lng: Number(lng) };
+    if (expertMap && expertMarker && window.L) {
+        expertMarker.setLatLng([pinnedLatLng.lat, pinnedLatLng.lng]);
+        expertMap.setView([pinnedLatLng.lat, pinnedLatLng.lng], Math.max(expertMap.getZoom(), 15));
+    }
+    if (shouldGeocode) {
+        reverseGeocodeCoords(pinnedLatLng.lat, pinnedLatLng.lng);
+    }
+}
+
+async function openPinMapModal() {
+    const modal = document.getElementById('pinMapModal');
+    const addrInput = document.getElementById('expertAddressInput');
+    const locInput = document.getElementById('expertLocationInput');
+    const mapAddr = document.getElementById('mapSelectedAddress');
+
+    if (mapAddr) {
+        mapAddr.value = addrInput ? addrInput.value.trim() : '';
+    }
+
+    if (locInput && locInput.value.includes(',')) {
+        const parts = locInput.value.split(',');
+        const parsedLat = parseFloat(parts[0]);
+        const parsedLng = parseFloat(parts[1]);
+        if (!Number.isNaN(parsedLat) && !Number.isNaN(parsedLng)) {
+            pinnedLatLng = { lat: parsedLat, lng: parsedLng };
+        }
+    }
+
+    modal.classList.add('active');
+
+    const ok = await loadLeafletOnce();
+    const container = document.getElementById('expertMapCanvas');
+    if (!ok || !window.L || !container) {
+        if (container) {
+            container.innerHTML = 'Map preview unavailable offline. Enter address or click My GPS.';
+        }
+        return;
+    }
+
+    if (!expertMap) {
+        container.innerHTML = '';
+        expertMap = L.map('expertMapCanvas').setView([pinnedLatLng.lat, pinnedLatLng.lng], 14);
+        const tileUrl = maptilerKey
+            ? `https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=${encodeURIComponent(maptilerKey)}`
+            : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+
+        L.tileLayer(tileUrl, {
+            maxZoom: 19,
+            attribution: maptilerKey ? '&copy; MapTiler &copy; OpenStreetMap' : '&copy; OpenStreetMap'
+        }).addTo(expertMap);
+
+        expertMarker = L.marker([pinnedLatLng.lat, pinnedLatLng.lng], { draggable: true }).addTo(expertMap);
+
+        expertMarker.on('dragend', function() {
+            const pos = expertMarker.getLatLng();
+            setPinPosition(pos.lat, pos.lng, true);
+        });
+
+        expertMap.on('click', function(e) {
+            setPinPosition(e.latlng.lat, e.latlng.lng, true);
+        });
+    } else {
+        setPinPosition(pinnedLatLng.lat, pinnedLatLng.lng, false);
+    }
+
+    setTimeout(() => {
+        if (expertMap) expertMap.invalidateSize();
+    }, 150);
+}
+
+function closePinMapModal() {
+    document.getElementById('pinMapModal').classList.remove('active');
+}
+
+function useCurrentGpsLocation() {
+    if (!navigator.geolocation) {
+        alert('Geolocation is not supported by this browser.');
+        return;
+    }
+    navigator.geolocation.getCurrentPosition(
+        (pos) => setPinPosition(pos.coords.latitude, pos.coords.longitude, true),
+        () => alert('Unable to get current GPS location. You can click directly on the map.')
+    );
+}
+
+function confirmPinnedLocation() {
+    const addrInput = document.getElementById('expertAddressInput');
+    const locInput = document.getElementById('expertLocationInput');
+    const mapAddr = document.getElementById('mapSelectedAddress');
+
+    const coordsStr = `${pinnedLatLng.lat.toFixed(6)}, ${pinnedLatLng.lng.toFixed(6)}`;
+    if (locInput) locInput.value = coordsStr;
+    if (addrInput && mapAddr && mapAddr.value.trim() !== '') {
+        addrInput.value = mapAddr.value.trim();
+    } else if (addrInput && !addrInput.value.trim()) {
+        addrInput.value = coordsStr;
+    }
+    closePinMapModal();
+}
+
+document.getElementById('pinMapModal').addEventListener('click', function(e) {
+    if (e.target === this) closePinMapModal();
+});
 
 function openDeactivateModal(nutriId, nutriName, nutriPhone) {
     document.getElementById('deactivateNutriId').value = nutriId;
