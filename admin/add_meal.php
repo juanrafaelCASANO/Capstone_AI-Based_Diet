@@ -1,11 +1,20 @@
 <?php
 session_start();
+
+// Subukang itaas ang PHP upload at POST limits para sa 5-10MB files
+@ini_set('upload_max_filesize', '10M');
+@ini_set('post_max_size', '12M');
+@ini_set('memory_limit', '128M');
+@ini_set('max_execution_time', '60');
+
 require_once '../config.php';
 
 if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'admin') {
     header("Location: ../auth/login.php");
     exit();
 }
+
+const MAX_MEAL_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB
 
 $message = "";
 $uploadWarning = "";
@@ -82,7 +91,7 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', 
         CURLOPT_CUSTOMREQUEST  => 'POST',
         CURLOPT_POSTFIELDS     => $fileData,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT        => 25,
+        CURLOPT_TIMEOUT        => 45,
         CURLOPT_HTTPHEADER     => [
             'Authorization: Bearer ' . $serviceKey,
             'apikey: ' . $serviceKey,
@@ -123,29 +132,38 @@ if (isset($_POST['add_meal'])) {
     $photo_path = "";
     $hasSelectedPhoto = !empty($_FILES['photo']['name']);
     $uploadErrorCode  = (int)($_FILES['photo']['error'] ?? UPLOAD_ERR_NO_FILE);
+    $uploadedSize     = (int)($_FILES['photo']['size'] ?? 0);
 
     if ($hasSelectedPhoto && $uploadErrorCode === UPLOAD_ERR_OK) {
-        $supabaseErr = null;
-        $photo_path = uploadMealPhotoToSupabase($_FILES['photo'], 'meal-photos', $supabaseErr);
+        if ($uploadedSize > MAX_MEAL_PHOTO_BYTES) {
+            $uploadWarning = "Lumampas sa 10 MB limit ang napiling meal photo.";
+        } else {
+            $supabaseErr = null;
+            $photo_path = uploadMealPhotoToSupabase($_FILES['photo'], 'meal-photos', $supabaseErr);
 
-        if ($photo_path === '') {
-            $target_dir = "../uploads/meals/";
-            if (!is_dir($target_dir)) {
-                @mkdir($target_dir, 0777, true);
-            }
+            if ($photo_path === '') {
+                $target_dir = "../uploads/meals/";
+                if (!is_dir($target_dir)) {
+                    @mkdir($target_dir, 0777, true);
+                }
 
-            $file_name = time() . "_" . preg_replace("/[^A-Za-z0-9._-]/", "_", basename($_FILES["photo"]["name"]));
-            $target_file = $target_dir . $file_name;
+                $file_name = time() . "_" . preg_replace("/[^A-Za-z0-9._-]/", "_", basename($_FILES["photo"]["name"]));
+                $target_file = $target_dir . $file_name;
 
-            if (@move_uploaded_file($_FILES["photo"]["tmp_name"], $target_file)) {
-                $photo_path = "uploads/meals/" . $file_name;
-                $uploadWarning = "Na-save sa local folder ang image dahil nag-fail ang Supabase Storage upload (" . ($supabaseErr ?? 'check bucket/key') . "). Hindi ito magiging persistent kung mag-restart ang server.";
-            } else {
-                $uploadWarning = "Hindi na-upload ang image: " . ($supabaseErr ?? 'Unknown upload failure');
+                if (@move_uploaded_file($_FILES["photo"]["tmp_name"], $target_file)) {
+                    $photo_path = "uploads/meals/" . $file_name;
+                    $uploadWarning = "Na-save sa local folder ang image dahil nag-fail ang Supabase Storage upload (" . ($supabaseErr ?? 'check bucket/key') . "). Hindi ito magiging persistent kung mag-restart ang server.";
+                } else {
+                    $uploadWarning = "Hindi na-upload ang image: " . ($supabaseErr ?? 'Unknown upload failure');
+                }
             }
         }
     } elseif ($hasSelectedPhoto && $uploadErrorCode !== UPLOAD_ERR_NO_FILE) {
-        $uploadWarning = "File upload error code: {$uploadErrorCode}.";
+        if ($uploadErrorCode === UPLOAD_ERR_INI_SIZE || $uploadErrorCode === UPLOAD_ERR_FORM_SIZE) {
+            $uploadWarning = "Masyadong malaki ang file para sa kasalukuyang server limit (maximum 10 MB). Subukang pumili ng mas magaan na larawan.";
+        } else {
+            $uploadWarning = "File upload error code: {$uploadErrorCode}.";
+        }
     }
 
     if ($uploadWarning === '') {
@@ -500,6 +518,11 @@ a {
   color: #334155;
 }
 
+.field-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .form-control,
 .form-select,
 .form-textarea {
@@ -616,6 +639,12 @@ a {
   transform: translateY(-1px);
 }
 
+.btn-save-meal:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+  transform: none;
+}
+
 @media (max-width: 900px) {
   .sidebar {
     display: none;
@@ -718,7 +747,8 @@ a {
         <h2 class="card-section-title">Meal Details</h2>
         <p class="card-section-sub">Fill in the meal information below before saving to the database.</p>
 
-        <form method="POST" enctype="multipart/form-data">
+        <form id="addMealForm" method="POST" enctype="multipart/form-data">
+          <input type="hidden" name="add_meal" value="1">
           <div class="form-grid">
             <div class="form-group">
               <label for="title">Meal Title</label>
@@ -740,14 +770,15 @@ a {
             </div>
 
             <div class="form-group">
-              <label for="photo">Meal Photo</label>
+              <label for="photo">Meal Photo (Up to 10 MB)</label>
               <div class="photo-upload-box">
                 <input type="file" id="photo" name="photo" accept="image/*">
+                <span class="field-hint">Supported: JPG, PNG, WEBP, GIF (up to 10 MB). Large photos are auto-optimized if needed.</span>
                 <div class="photo-preview-wrap" id="photoPreviewWrap">
                   <img id="photoPreviewImg" src="" alt="Preview">
                   <div class="photo-preview-meta">
                     <strong id="photoFileName">Selected photo</strong>
-                    <span>Ready to upload</span>
+                    <span id="photoFileMeta">Ready to upload</span>
                   </div>
                 </div>
               </div>
@@ -761,7 +792,7 @@ a {
 
           <div class="form-actions">
             <a href="meals.php" class="btn-cancel-link">Cancel</a>
-            <button type="submit" name="add_meal" class="btn-save-meal">
+            <button type="submit" id="saveMealBtn" class="btn-save-meal">
               <i class="fa-solid fa-check"></i> Save Meal Plan
             </button>
           </div>
@@ -772,10 +803,87 @@ a {
 </div>
 
 <script>
+const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+const TARGET_UPLOAD_BYTES = 1.5 * 1024 * 1024; // ~1.5 MB safe threshold for strict hosts
+
+const formEl = document.getElementById('addMealForm');
+const saveBtn = document.getElementById('saveMealBtn');
 const photoInput = document.getElementById('photo');
 const previewWrap = document.getElementById('photoPreviewWrap');
 const previewImg = document.getElementById('photoPreviewImg');
 const previewName = document.getElementById('photoFileName');
+const previewMeta = document.getElementById('photoFileMeta');
+
+function formatSize(bytes) {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function optimizeImageIfNeeded(file) {
+  return new Promise((resolve) => {
+    if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/gif') {
+      resolve(file);
+      return;
+    }
+
+    if (file.size <= TARGET_UPLOAD_BYTES) {
+      resolve(file);
+      return;
+    }
+
+    const img = new Image();
+    const reader = new FileReader();
+
+    reader.onload = (e) => {
+      img.onload = () => {
+        const maxDim = 1600;
+        let width = img.width;
+        let height = img.height;
+
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(file);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const mime = file.type === 'image/png' ? 'image/jpeg' : file.type;
+        canvas.toBlob((blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file);
+            return;
+          }
+          const baseName = file.name.replace(/\.[^.]+$/, '');
+          const newExt = mime === 'image/webp' ? 'webp' : 'jpg';
+          const optimizedFile = new File([blob], `${baseName}.${newExt}`, {
+            type: mime,
+            lastModified: Date.now(),
+          });
+          resolve(optimizedFile);
+        }, mime, 0.82);
+      };
+      img.onerror = () => resolve(file);
+      img.src = e.target.result;
+    };
+
+    reader.onerror = () => resolve(file);
+    reader.readAsDataURL(file);
+  });
+}
 
 if (photoInput) {
   photoInput.addEventListener('change', function() {
@@ -785,13 +893,52 @@ if (photoInput) {
       previewImg.src = '';
       return;
     }
+
+    if (file.size > MAX_BYTES) {
+      alert('Ang napiling larawan ay lampas sa 10 MB limit.');
+      this.value = '';
+      previewWrap.classList.remove('active');
+      previewImg.src = '';
+      return;
+    }
+
     previewName.textContent = file.name;
+    previewMeta.textContent = `Size: ${formatSize(file.size)} · Ready to upload`;
+
     const reader = new FileReader();
     reader.onload = function(e) {
       previewImg.src = e.target.result;
       previewWrap.classList.add('active');
     };
     reader.readAsDataURL(file);
+  });
+}
+
+if (formEl) {
+  formEl.addEventListener('submit', async function(e) {
+    const file = photoInput && photoInput.files && photoInput.files[0];
+    if (!file) return;
+
+    if (file.size > MAX_BYTES) {
+      e.preventDefault();
+      alert('Ang napiling larawan ay lampas sa 10 MB limit.');
+      return;
+    }
+
+    if (file.size > TARGET_UPLOAD_BYTES) {
+      e.preventDefault();
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Preparing Photo...';
+      }
+
+      const processedFile = await optimizeImageIfNeeded(file);
+      const dt = new DataTransfer();
+      dt.items.add(processedFile);
+      photoInput.files = dt.files;
+
+      formEl.submit();
+    }
   });
 }
 </script>
