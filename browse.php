@@ -486,12 +486,34 @@ function getInitials($name) {
 
         $meals = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+        $fallbackSvg = 'data:image/svg+xml;utf8,' . rawurlencode(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="360" viewBox="0 0 600 360">'
+            . '<rect width="600" height="360" fill="#e9f8f0"/>'
+            . '<text x="50%" y="46%" dominant-baseline="middle" text-anchor="middle" font-size="54">🥗</text>'
+            . '<text x="50%" y="63%" dominant-baseline="middle" text-anchor="middle" font-family="Inter,sans-serif" font-size="16" font-weight="700" fill="#08734a">Meal Plan Preview</text>'
+            . '</svg>'
+        );
+
         if(!empty($meals)):
             foreach($meals as $row):
-                $img = (!empty($row['photo']) && file_exists($row['photo'])) ? $row['photo'] : 'uploads/default_meal.jpg';
+                $rawPhoto = trim((string)($row['photo'] ?? ''));
+                $img = $fallbackSvg;
+
+                if ($rawPhoto !== '') {
+                    if (preg_match('#^https?://#i', $rawPhoto)) {
+                        $img = $rawPhoto;
+                    } else {
+                        $cleanPath = ltrim($rawPhoto, '/');
+                        if (file_exists(__DIR__ . '/' . $cleanPath)) {
+                            $img = $cleanPath;
+                        } elseif (file_exists(__DIR__ . '/uploads/meals/' . basename($cleanPath))) {
+                            $img = 'uploads/meals/' . basename($cleanPath);
+                        }
+                    }
+                }
         ?>
             <article class="card meal-card reveal">
-                <img src="<?= htmlspecialchars($img) ?>" alt="<?= htmlspecialchars($row['title']) ?>" class="meal-image">
+                <img src="<?= htmlspecialchars($img) ?>" alt="<?= htmlspecialchars($row['title']) ?>" class="meal-image" onerror="this.onerror=null;this.src='<?= htmlspecialchars($fallbackSvg, ENT_QUOTES) ?>';">
                 <span class="tag"><?= htmlspecialchars($row['goal']) ?></span>
                 <h3><?= htmlspecialchars($row['title']) ?></h3>
                 <p><?= htmlspecialchars(substr($row['description'] ?? '', 0, 80)) ?>...</p>
