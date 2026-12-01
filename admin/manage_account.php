@@ -58,27 +58,52 @@ function nutritionistHasColumn($conn, $columnName) {
 }
 
 // ======================================================
-// ACTIONS: ADD EXPERT (Multiple Files Support + Address & Location)
+// ACTIONS: ADD EXPERT (Full Registration Layout + Pin Map)
 // ======================================================
 if (isset($_POST['add_expert'])) {
+    $first_name = trim($_POST['first_name'] ?? '');
+    $middle_name = trim($_POST['middle_name'] ?? '');
+    $last_name = trim($_POST['last_name'] ?? '');
     $fullname = trim($_POST['fullname'] ?? '');
+
+    if ($fullname === '' && ($first_name !== '' || $last_name !== '')) {
+        $nameParts = array_filter([$first_name, $middle_name, $last_name], fn($p) => $p !== '');
+        $fullname = trim(implode(' ', $nameParts));
+    }
+
     $email = trim($_POST['email'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
     $address = trim($_POST['address'] ?? '');
     $location = trim($_POST['location'] ?? '');
     $password = $_POST['password'] ?? '';
     $confirm_password = $_POST['confirm_password'] ?? '';
-    $certification = trim($_POST['certification'] ?? '');
+    $nutritionist_type = trim($_POST['nutritionist_type'] ?? '');
     $experience = trim($_POST['experience'] ?? '');
 
-    if (empty($fullname)) $errors[] = "Full name is required.";
+    $hasResumeFile = !empty($_FILES['resume_cv']['name']) && (int)($_FILES['resume_cv']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK;
+    $hasCertFiles = !empty($_FILES['certifications_files']['name'][0]);
+    $hasLegacyDocs = !empty($_FILES['document']['name'][0]);
+
+    if (empty($first_name) && empty($fullname)) $errors[] = "First name is required.";
+    if (empty($last_name) && empty($fullname)) $errors[] = "Last name is required.";
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = "Valid email is required.";
+    if (!preg_match('/^\d{11}$/', $phone)) $errors[] = "Phone number must be 11 digits.";
     if (empty($address)) $errors[] = "Address is required.";
-    if (empty($location)) $errors[] = "Location is required.";
-    if (strlen($password) < 6) $errors[] = "Password must be at least 6 characters.";
+    if (empty($location)) $errors[] = "Please pin a location on the map.";
+
+    $hasUpper = preg_match('/[A-Z]/', $password);
+    $hasLower = preg_match('/[a-z]/', $password);
+    $hasNumber = preg_match('/[0-9]/', $password);
+    $hasSpecial = preg_match('/[^A-Za-z0-9]/', $password);
+
+    if (strlen($password) < 8 || !$hasUpper || !$hasLower || !$hasNumber || !$hasSpecial) {
+        $errors[] = "Password must be at least 8 characters long and include an uppercase letter (A-Z), lowercase letter (a-z), number (0-9), and special symbol.";
+    }
     if ($password !== $confirm_password) $errors[] = "Passwords do not match.";
-    if (empty($_FILES['profile_pic']['name'])) $errors[] = "Profile picture is required.";
-    if (empty($_FILES['document']['name'][0])) $errors[] = "Verification documents are required.";
+    if (!$hasResumeFile) $errors[] = "Resume / CV is required.";
+    if (!$hasCertFiles && !$hasLegacyDocs) $errors[] = "Certifications & Licenses files are required.";
+    if (empty($nutritionist_type)) $errors[] = "Type of Nutritionist is required.";
+    if (empty($experience)) $errors[] = "Professional experience is required.";
 
     if (empty($errors)) {
         $doc_dir = "../uploads/nutritionists/";
@@ -87,52 +112,91 @@ if (isset($_POST['add_expert'])) {
         if (!is_dir($doc_dir)) mkdir($doc_dir, 0755, true);
         if (!is_dir($pic_dir)) mkdir($pic_dir, 0755, true);
 
-        $pic_filename = time() . "_pic_" . preg_replace("/[^a-zA-Z0-9.]/", "_", basename($_FILES["profile_pic"]["name"]));
-        $pic_uploaded = move_uploaded_file($_FILES["profile_pic"]["tmp_name"], $pic_dir . $pic_filename);
-
-        $uploaded_docs = [];
-        foreach ($_FILES['document']['name'] as $key => $name) {
-            if ($_FILES['document']['error'][$key] === UPLOAD_ERR_OK) {
-                $doc_filename = time() . "_" . $key . "_" . preg_replace("/[^a-zA-Z0-9.]/", "_", basename($name));
-                if (move_uploaded_file($_FILES["document"]["tmp_name"][$key], $doc_dir . $doc_filename)) {
-                    $uploaded_docs[] = $doc_filename;
-                }
+        $pic_filename = "";
+        $pic_upload_ok = true;
+        if (!empty($_FILES['profile_pic']['name']) && (int)($_FILES['profile_pic']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
+            $pic_filename = time() . "_pic_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($_FILES["profile_pic"]["name"]));
+            if (!move_uploaded_file($_FILES["profile_pic"]["tmp_name"], $pic_dir . $pic_filename)) {
+                $pic_upload_ok = false;
+                $errors[] = "Profile photo upload failed. Check folder permissions.";
             }
         }
 
-        if ($pic_uploaded) {
-            if (!empty($uploaded_docs)) {
-                $hashed_password = password_hash($password, PASSWORD_DEFAULT);
-                $documents_json = json_encode($uploaded_docs);
-
-                $hasAddressCol = nutritionistHasColumn($conn, 'address');
-                $hasLocationCol = nutritionistHasColumn($conn, 'location');
-
-                if ($hasAddressCol && $hasLocationCol) {
-                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, address, location, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
-                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $address, $location, $hashed_password, $certification, $experience, $documents_json]);
-                } elseif ($hasAddressCol) {
-                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, address, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
-                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $address, $hashed_password, $certification, $experience, $documents_json]);
-                } elseif ($hasLocationCol) {
-                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, location, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
-                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $location, $hashed_password, $certification, $experience, $documents_json]);
-                } else {
-                    $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, password, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')");
-                    $ok = $stmt->execute([$fullname, $pic_filename, $email, $phone, $hashed_password, $certification, $experience, $documents_json]);
-                }
-
-                if ($ok) {
-                    header("Location: manage_account.php?msg=success");
-                    exit();
-                } else {
-                    $errors[] = "Database Error occurred.";
-                }
+        $uploaded_docs = [];
+        if ($pic_upload_ok) {
+            $resume_filename = time() . "_resume_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($_FILES["resume_cv"]["name"]));
+            if (move_uploaded_file($_FILES["resume_cv"]["tmp_name"], $doc_dir . $resume_filename)) {
+                $uploaded_docs[] = $resume_filename;
             } else {
-                $errors[] = "File upload failed. Check folder permissions.";
+                $errors[] = "Resume / CV upload failed. Check folder permissions.";
             }
-        } else {
-            $errors[] = "File upload failed. Check folder permissions.";
+
+            if (empty($errors) && $hasCertFiles) {
+                foreach ($_FILES['certifications_files']['name'] as $key => $name) {
+                    if (empty($name)) continue;
+                    if ((int)($_FILES['certifications_files']['error'][$key] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
+                        $cert_filename = time() . "_cert_" . $key . "_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($name));
+                        if (move_uploaded_file($_FILES["certifications_files"]["tmp_name"][$key], $doc_dir . $cert_filename)) {
+                            $uploaded_docs[] = $cert_filename;
+                        }
+                    }
+                }
+            } elseif (empty($errors) && $hasLegacyDocs) {
+                foreach ($_FILES['document']['name'] as $key => $name) {
+                    if (empty($name)) continue;
+                    if ((int)($_FILES['document']['error'][$key] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
+                        $doc_filename = time() . "_" . $key . "_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($name));
+                        if (move_uploaded_file($_FILES["document"]["tmp_name"][$key], $doc_dir . $doc_filename)) {
+                            $uploaded_docs[] = $doc_filename;
+                        }
+                    }
+                }
+            }
+
+            if (empty($errors) && count($uploaded_docs) < 2) {
+                $errors[] = "Please upload both Resume / CV and at least one Certification / License file.";
+            }
+        }
+
+        if (empty($errors)) {
+            $hashed_password = password_hash($password, PASSWORD_DEFAULT);
+            $documents_json = json_encode($uploaded_docs);
+            $certification_value = "Type: " . $nutritionist_type;
+
+            $columns = ['fullname', 'profile_pic', 'email', 'phone', 'password', 'certification', 'experience', 'document', 'status'];
+            $values  = [$fullname, $pic_filename, $email, $phone, $hashed_password, $certification_value, $experience, $documents_json, 'active'];
+
+            if (nutritionistHasColumn($conn, 'first_name')) {
+                $columns[] = 'first_name';
+                $values[]  = $first_name;
+            }
+            if (nutritionistHasColumn($conn, 'middle_name')) {
+                $columns[] = 'middle_name';
+                $values[]  = $middle_name;
+            }
+            if (nutritionistHasColumn($conn, 'last_name')) {
+                $columns[] = 'last_name';
+                $values[]  = $last_name;
+            }
+            if (nutritionistHasColumn($conn, 'address')) {
+                $columns[] = 'address';
+                $values[]  = $address;
+            }
+            if (nutritionistHasColumn($conn, 'location')) {
+                $columns[] = 'location';
+                $values[]  = $location;
+            }
+
+            $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+            $colSql = implode(', ', $columns);
+            $stmt = $conn->prepare("INSERT INTO nutritionist ({$colSql}) VALUES ({$placeholders})");
+
+            if ($stmt->execute($values)) {
+                header("Location: manage_account.php?msg=success");
+                exit();
+            } else {
+                $errors[] = "Database Error occurred.";
+            }
         }
     }
 }
@@ -381,28 +445,79 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
 
         .modal { position: fixed; inset: 0; background: rgba(15, 23, 42, .55); display: none; align-items: center; justify-content: center; padding: 20px; z-index: 1000; backdrop-filter: blur(5px); overflow-y: auto; }
         .modal.active { display: flex; }
-        .modal-box { width: 100%; max-width: 750px; background: white; border-radius: 20px; padding: 30px; box-shadow: 0 25px 70px rgba(15,23,42,.25); animation: modalIn .25s ease; max-height: 90vh; overflow-y: auto; }
+        .modal-box { width: 100%; max-width: 780px; background: white; border-radius: 20px; padding: 30px; box-shadow: 0 25px 70px rgba(15,23,42,.25); animation: modalIn .25s ease; max-height: 90vh; overflow-y: auto; }
         @keyframes modalIn { from { opacity: 0; transform: translateY(15px) scale(.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
-        .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+        .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
         .modal-header h3 { font-size: 20px; color: #111827; font-weight: 800; }
         .close-modal { width: 35px; height: 35px; border: none; border-radius: 8px; background: #f1f5f9; cursor: pointer; color: #475569; font-size: 16px; }
 
-        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-        .form-group { display: flex; flex-direction: column; margin-bottom: 12px; }
+        .section-heading {
+            display: flex; align-items: center; gap: 8px;
+            font-size: 15px; font-weight: 800; color: #111827;
+            padding-bottom: 10px; margin: 14px 0 16px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .section-heading::before {
+            content: ""; width: 8px; height: 8px; border-radius: 50%; background: #16a34a;
+        }
+        .section-heading.first { margin-top: 4px; }
+
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        .form-group { display: flex; flex-direction: column; margin-bottom: 4px; }
         .form-group.full-width { grid-column: span 2; }
-        .form-group label { font-size: 12px; font-weight: 700; color: #475569; margin-bottom: 6px; text-transform: uppercase; }
-        .form-group input[type="text"], .form-group input[type="email"], .form-group input[type="password"], .form-group textarea { width: 100%; padding: 11px 14px; border: 1px solid #e2e8f0; border-radius: 9px; outline: none; color: #1e293b; font-size: 14px; transition: .2s; }
-        .form-group input:focus, .form-group textarea:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
-        .form-group textarea { resize: vertical; min-height: 70px; }
-        .file-input-wrapper input[type="file"] { width: 100%; padding: 8px; border: 1px dashed #cbd5e1; border-radius: 8px; background: #f8fafc; font-size: 13px; color: #64748b; cursor: pointer; }
+        .label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+        .form-group label { font-size: 12.5px; font-weight: 700; color: #1e293b; }
+        .req-star { color: #dc2626; font-weight: 800; margin-left: 3px; }
+        .opt-tag { font-size: 11.5px; color: #64748b; font-weight: 500; }
+
+        .form-group input[type="text"],
+        .form-group input[type="email"],
+        .form-group input[type="password"],
+        .form-group select,
+        .form-group textarea {
+            width: 100%; padding: 11px 14px; border: 1px solid #dbe5e0; border-radius: 10px;
+            outline: none; color: #1e293b; font-size: 13.5px; background: #f7fbf9; transition: .2s;
+        }
+        .form-group input:focus,
+        .form-group select:focus,
+        .form-group textarea:focus {
+            border-color: #10b981; background: #ffffff; box-shadow: 0 0 0 3px rgba(16,185,129,.12);
+        }
+        .form-group textarea { resize: vertical; min-height: 82px; }
+
+        .address-pin-row { display: flex; gap: 8px; align-items: center; }
+        .pin-map-btn {
+            height: 41px; padding: 0 14px; border-radius: 10px;
+            border: 1px solid #a7f3d0; background: #d1fae5; color: #065f46;
+            font-weight: 700; font-size: 12.5px; cursor: pointer;
+            display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; transition: .2s;
+        }
+        .pin-map-btn:hover { background: #a7f3d0; }
+
+        .file-drop-box {
+            display: flex; align-items: center; gap: 12px;
+            padding: 10px 12px; border: 1px solid #dbe5e0; border-radius: 10px;
+            background: #f2f8f5; font-size: 12.5px; color: #64748b;
+        }
+        .file-drop-box input[type="file"] { font-size: 12px; color: #475569; max-width: 100%; cursor: pointer; }
 
         .password-box { position: relative; width: 100%; }
         .password-box input { padding-right: 40px; }
-        .toggle-password { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); cursor: pointer; color: #94a3b8; font-size: 15px; }
+        .toggle-password { position: absolute; right: 13px; top: 50%; transform: translateY(-50%); cursor: pointer; color: #94a3b8; font-size: 14px; }
 
-        .submit-btn { width: 100%; height: 46px; margin-top: 10px; border-radius: 10px; background: linear-gradient(135deg, #2563eb, #1d4ed8); color: white; font-weight: 700; border: none; cursor: pointer; box-shadow: 0 6px 18px rgba(37,99,235,.25); transition: .2s; }
-        .submit-btn:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(37,99,235,.35); }
+        .pw-meter-wrap { margin-top: 6px; }
+        .pw-bars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; height: 4px; }
+        .pw-bar { background: #e2e8f0; border-radius: 99px; transition: .2s; }
+        .pw-bar.weak { background: #ef4444; }
+        .pw-bar.fair { background: #f59e0b; }
+        .pw-bar.good { background: #3b82f6; }
+        .pw-bar.strong { background: #10b981; }
+        .pw-meta { display: flex; justify-content: flex-end; font-size: 11px; color: #64748b; font-weight: 600; margin-top: 4px; }
+        .pw-helper { font-size: 11.5px; color: #64748b; line-height: 1.45; margin-top: 2px; }
+
+        .submit-btn { width: 100%; height: 46px; margin-top: 10px; border-radius: 10px; background: linear-gradient(135deg, #16a34a, #15803d); color: white; font-weight: 700; border: none; cursor: pointer; box-shadow: 0 6px 18px rgba(22,163,74,.25); transition: .2s; }
+        .submit-btn:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(22,163,74,.35); }
         .error-alert { background: #fee2e2; color: #991b1b; padding: 12px 14px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; border-left: 4px solid #dc2626; }
 
         .doc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin-top: 10px; }
@@ -448,7 +563,7 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
 
         @media (max-width: 1100px) { .stats-grid { grid-template-columns: repeat(3, 1fr); } }
         @media (max-width: 900px) { .admin-sidebar { transform: translateX(-100%); } .admin-sidebar.open { transform: translateX(0); } .main-content { margin-left: 0; } .main-content .page { padding-left: 25px; padding-right: 25px; } }
-        @media (max-width: 800px) { .page { padding: 20px 15px 40px; } .top-header { align-items: flex-start; flex-direction: column; } .header-actions { width: 100%; } .back-btn, .add-btn { flex: 1; justify-content: center; } .stats-grid { grid-template-columns: repeat(2, 1fr); } .toolbar { align-items: stretch; flex-direction: column; } .toolbar-controls { width: 100%; flex-direction: column; } .search-box, .search-box input, .filter-select { width: 100%; } .form-grid { grid-template-columns: 1fr; } .form-group.full-width { grid-column: span 1; } }
+        @media (max-width: 800px) { .page { padding: 20px 15px 40px; } .top-header { align-items: flex-start; flex-direction: column; } .header-actions { width: 100%; } .back-btn, .add-btn { flex: 1; justify-content: center; } .stats-grid { grid-template-columns: repeat(2, 1fr); } .toolbar { align-items: stretch; flex-direction: column; } .toolbar-controls { width: 100%; flex-direction: column; } .search-box, .search-box input, .filter-select { width: 100%; } .form-grid { grid-template-columns: 1fr; } .form-group.full-width { grid-column: span 1; } .address-pin-row { flex-direction: column; align-items: stretch; } }
     </style>
 </head>
 
@@ -699,7 +814,7 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
 </div>
 
 <!-- ADD EXPERT MODAL -->
-<div class="modal" id="addModal">
+<div class="modal <?= !empty($errors) ? 'active' : '' ?>" id="addModal">
     <div class="modal-box">
         <div class="modal-header">
             <h3>Add New Expert</h3>
@@ -708,42 +823,151 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
         <?php if (!empty($errors)): ?>
             <div class="error-alert"><?php foreach ($errors as $err) echo "• " . htmlspecialchars($err) . "<br>"; ?></div>
         <?php endif; ?>
-        <form method="POST" enctype="multipart/form-data">
-            <div class="form-grid">
-                <div class="form-group full-width"><label>Full Name</label><input type="text" name="fullname" placeholder="e.g. Dr. Jane Doe" required></div>
-                <div class="form-group"><label>Email Address</label><input type="email" name="email" placeholder="name@example.com" required></div>
-                <div class="form-group"><label>Phone Number (11 digits)</label><input type="text" name="phone" placeholder="09123456789" required></div>
 
-                <div class="form-group full-width">
-                    <label>Address & Location Pin</label>
-                    <div style="display: flex; gap: 10px; align-items: center;">
-                        <input type="text" id="expertAddressInput" name="address" placeholder="e.g. Biñan, Laguna" required style="flex: 1;">
-                        <button type="button" onclick="openPinMapModal()" style="height: 42px; padding: 0 16px; border-radius: 9px; border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857; font-weight: 700; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;">
-                            <i class="fa-solid fa-map-location-dot"></i> Pin Map
+        <form method="POST" enctype="multipart/form-data">
+            <div class="section-heading first">Account Credentials</div>
+
+            <div class="form-grid">
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="first_name">First Name<span class="req-star">*</span></label>
+                    </div>
+                    <input type="text" id="first_name" name="first_name" placeholder="e.g. Jane" required>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="middle_name">Middle Name</label>
+                        <span class="opt-tag">(Optional)</span>
+                    </div>
+                    <input type="text" id="middle_name" name="middle_name" placeholder="Enter middle name">
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="last_name">Last Name<span class="req-star">*</span></label>
+                    </div>
+                    <input type="text" id="last_name" name="last_name" placeholder="e.g. Doe" required>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="expertAddressInput">Address<span class="req-star">*</span></label>
+                    </div>
+                    <div class="address-pin-row">
+                        <input type="text" id="expertAddressInput" name="address" placeholder="e.g. Biñan, Laguna" required>
+                        <button type="button" class="pin-map-btn" onclick="openPinMapModal()">
+                            <i class="fa-solid fa-map-pin"></i> Pin Map
                         </button>
                     </div>
-                    <input type="text" id="expertLocationInput" name="location" placeholder="Pinned coordinates (e.g. 14.3419, 121.0804)" readonly required style="margin-top: 8px; background: #f8fafc; font-size: 12.5px; color: #475569;">
+                    <input type="hidden" id="expertLocationInput" name="location" required>
                 </div>
 
                 <div class="form-group">
-                    <label>Password</label>
+                    <div class="label-row">
+                        <label for="expert_email">Email Address<span class="req-star">*</span></label>
+                    </div>
+                    <input type="email" id="expert_email" name="email" placeholder="name@example.com" required>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="expert_phone">Phone Number (11 digits)<span class="req-star">*</span></label>
+                    </div>
+                    <input type="text" id="expert_phone" name="phone" placeholder="09123456789" maxlength="11" required>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="modal_password">Password<span class="req-star">*</span></label>
+                    </div>
                     <div class="password-box">
-                        <input type="password" name="password" id="modal_password" placeholder="At least 6 characters" required>
+                        <input type="password" name="password" id="modal_password" placeholder="At least 8 characters" required oninput="updatePasswordStrength(this.value)">
                         <i class="fa-regular fa-eye toggle-password" onclick="togglePasswordVisibility('modal_password', this)"></i>
                     </div>
+                    <div class="pw-meter-wrap">
+                        <div class="pw-bars">
+                            <div class="pw-bar" id="pwBar1"></div>
+                            <div class="pw-bar" id="pwBar2"></div>
+                            <div class="pw-bar" id="pwBar3"></div>
+                            <div class="pw-bar" id="pwBar4"></div>
+                        </div>
+                        <div class="pw-meta"><span id="pwStrengthLabel">Password strength</span></div>
+                    </div>
                 </div>
+
                 <div class="form-group">
-                    <label>Confirm Password</label>
+                    <div class="label-row">
+                        <label for="modal_confirm_password">Confirm Password<span class="req-star">*</span></label>
+                    </div>
                     <div class="password-box">
                         <input type="password" name="confirm_password" id="modal_confirm_password" placeholder="Re-enter password" required>
                         <i class="fa-regular fa-eye toggle-password" onclick="togglePasswordVisibility('modal_confirm_password', this)"></i>
                     </div>
                 </div>
-                <div class="form-group"><label>Profile Photo</label><div class="file-input-wrapper"><input type="file" name="profile_pic" accept="image/*" required></div></div>
-                <div class="form-group"><label>Verification Documents</label><div class="file-input-wrapper"><input type="file" name="document[]" accept="image/*,.pdf,.doc,.docx" multiple required></div></div>
-                <div class="form-group full-width"><label>Certifications & Licenses</label><textarea name="certification" placeholder="List professional licenses or certifications..." required></textarea></div>
-                <div class="form-group full-width"><label>Professional Experience</label><textarea name="experience" placeholder="Describe relevant work history..." required></textarea></div>
-                <div class="form-group full-width"><button type="submit" name="add_expert" class="submit-btn">Create Expert Account</button></div>
+
+                <div class="form-group full-width">
+                    <p class="pw-helper">
+                        Password must be at least 8 characters long and include an uppercase letter (A-Z), lowercase letter (a-z), number (0-9), and special symbol (e.g. @, #, $, !).
+                    </p>
+                </div>
+            </div>
+
+            <div class="section-heading">Professional Credentials</div>
+
+            <div class="form-grid">
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="profile_pic">Profile Photo</label>
+                        <span class="opt-tag">(Optional)</span>
+                    </div>
+                    <div class="file-drop-box">
+                        <input type="file" id="profile_pic" name="profile_pic" accept="image/*">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="resume_cv">Resume / CV<span class="req-star">*</span></label>
+                    </div>
+                    <div class="file-drop-box">
+                        <input type="file" id="resume_cv" name="resume_cv" accept=".pdf,.doc,.docx,image/*" required>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="certifications_files">Certifications & Licenses<span class="req-star">*</span></label>
+                    </div>
+                    <div class="file-drop-box">
+                        <input type="file" id="certifications_files" name="certifications_files[]" accept="image/*,.pdf,.doc,.docx" multiple required>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <div class="label-row">
+                        <label for="nutritionist_type">Type of Nutritionist<span class="req-star">*</span></label>
+                    </div>
+                    <select id="nutritionist_type" name="nutritionist_type" required>
+                        <option value="" disabled selected>Select Type of Nutritionist</option>
+                        <option value="Registered Nutritionist-Dietitian (RND)">Registered Nutritionist-Dietitian (RND)</option>
+                        <option value="Clinical Nutritionist">Clinical Nutritionist</option>
+                        <option value="Sports Nutritionist">Sports Nutritionist</option>
+                        <option value="Public Health / Community Nutritionist">Public Health / Community Nutritionist</option>
+                        <option value="Pediatric / Family Nutritionist">Pediatric / Family Nutritionist</option>
+                    </select>
+                </div>
+
+                <div class="form-group full-width">
+                    <div class="label-row">
+                        <label for="professional_experience">Professional Experience<span class="req-star">*</span></label>
+                    </div>
+                    <textarea id="professional_experience" name="experience" placeholder="Describe your relevant work history and areas of expertise..." required></textarea>
+                </div>
+
+                <div class="form-group full-width">
+                    <button type="submit" name="add_expert" class="submit-btn">Create Expert Account</button>
+                </div>
             </div>
         </form>
     </div>
@@ -950,6 +1174,36 @@ function togglePasswordVisibility(fieldId, iconElement) {
         iconElement.classList.remove("fa-eye-slash");
         iconElement.classList.add("fa-eye");
     }
+}
+
+function updatePasswordStrength(pw) {
+    const bars = [
+        document.getElementById('pwBar1'),
+        document.getElementById('pwBar2'),
+        document.getElementById('pwBar3'),
+        document.getElementById('pwBar4')
+    ];
+    const label = document.getElementById('pwStrengthLabel');
+
+    bars.forEach(b => { if (b) b.className = 'pw-bar'; });
+    if (!pw) {
+        if (label) label.textContent = 'Password strength';
+        return;
+    }
+
+    let score = 0;
+    if (pw.length >= 8) score++;
+    if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
+    if (/[0-9]/.test(pw)) score++;
+    if (/[^A-Za-z0-9]/.test(pw)) score++;
+
+    const cls = score <= 1 ? 'weak' : (score === 2 ? 'fair' : (score === 3 ? 'good' : 'strong'));
+    const txt = score <= 1 ? 'Weak' : (score === 2 ? 'Fair' : (score === 3 ? 'Good' : 'Strong'));
+
+    for (let i = 0; i < score; i++) {
+        if (bars[i]) bars[i].classList.add(cls);
+    }
+    if (label) label.textContent = txt;
 }
 
 /* ======================================================
