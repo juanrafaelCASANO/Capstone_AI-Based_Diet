@@ -530,12 +530,26 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             height: 18px;
             accent-color: var(--primary);
             cursor: pointer;
+            flex-shrink: 0;
         }
-        .terms-group label {
+        .terms-group .terms-text {
             font-size: 13px; 
             color: var(--muted); 
-            cursor: pointer;
             line-height: 1.5;
+        }
+        .terms-link-btn {
+            background: none;
+            border: none;
+            padding: 0;
+            color: var(--primary-dark);
+            font-weight: 700;
+            font-size: inherit;
+            text-decoration: underline;
+            cursor: pointer;
+            transition: color 0.2s ease;
+        }
+        .terms-link-btn:hover {
+            color: var(--primary);
         }
 
         .btn-primary {
@@ -557,6 +571,133 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
         .btn-primary:hover {
             transform: translateY(-3px);
             box-shadow: 0 16px 32px rgba(8,129,81,.28);
+        }
+
+        .btn-secondary-modal {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 42px;
+            padding: 0 16px;
+            border-radius: 12px;
+            border: 1px solid var(--line);
+            background: var(--surface-2);
+            color: var(--dark);
+            font-weight: 700;
+            font-size: 14px;
+            cursor: pointer;
+            transition: background 0.2s ease;
+        }
+        .btn-secondary-modal:hover {
+            background: var(--primary-soft);
+        }
+
+        /* TERMS & PRIVACY MODAL */
+        .legal-modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(7, 26, 18, 0.58);
+            backdrop-filter: blur(5px);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 18px;
+            z-index: 2000;
+        }
+        .legal-modal-overlay.active {
+            display: flex;
+        }
+        .legal-modal-card {
+            width: 100%;
+            max-width: 560px;
+            max-height: 85vh;
+            background: #ffffff;
+            border-radius: 24px;
+            border: 1px solid var(--line);
+            box-shadow: 0 28px 75px rgba(7, 26, 18, 0.26);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            text-align: left;
+        }
+        .legal-modal-header {
+            padding: 20px 24px 14px;
+            border-bottom: 1px solid var(--line);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+        .legal-modal-header h3 {
+            font-family: 'Manrope', sans-serif;
+            font-size: 20px;
+            font-weight: 800;
+            color: var(--dark);
+        }
+        .legal-close-btn {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            border: 1px solid var(--line);
+            background: var(--surface-2);
+            color: var(--dark);
+            font-size: 18px;
+            display: grid;
+            place-items: center;
+            cursor: pointer;
+            transition: background 0.2s ease, color 0.2s ease;
+        }
+        .legal-close-btn:hover {
+            background: var(--primary-soft);
+            color: var(--primary-dark);
+        }
+        .legal-tabs {
+            display: flex;
+            gap: 8px;
+            padding: 12px 24px 0;
+        }
+        .legal-tab-btn {
+            padding: 8px 14px;
+            border-radius: 10px;
+            border: 1px solid var(--line);
+            background: var(--surface-2);
+            color: var(--muted);
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .legal-tab-btn.active {
+            background: var(--primary-soft);
+            color: var(--primary-dark);
+            border-color: rgba(22, 163, 106, 0.35);
+        }
+        .legal-modal-body {
+            padding: 18px 24px;
+            overflow-y: auto;
+            font-size: 14px;
+            color: #37463f;
+            line-height: 1.65;
+        }
+        .legal-modal-body h4 {
+            font-family: 'Manrope', sans-serif;
+            font-size: 15px;
+            font-weight: 800;
+            color: var(--dark);
+            margin: 14px 0 6px;
+        }
+        .legal-modal-body h4:first-child {
+            margin-top: 0;
+        }
+        .legal-modal-body p {
+            margin-bottom: 10px;
+        }
+        .legal-modal-footer {
+            padding: 14px 24px 20px;
+            border-top: 1px solid var(--line);
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
         }
 
         .signup-link { 
@@ -667,7 +808,12 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
                 
                 <div class="terms-group">
                     <input type="checkbox" id="terms" name="terms_accepted" required>
-                    <label for="terms">I agree to the Terms of Service and Privacy Policy.</label>
+                    <span class="terms-text">
+                        <label for="terms" style="cursor:pointer;">I agree to the</label>
+                        <button type="button" class="terms-link-btn" onclick="openLegalModal('terms')">Terms of Service</button>
+                        <span>and</span>
+                        <button type="button" class="terms-link-btn" onclick="openLegalModal('privacy')">Privacy Policy</button>.
+                    </span>
                 </div>
                 
                 <button class="btn-primary" name="login">Sign In</button>
@@ -734,7 +880,81 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
     </div>
 </div>
 
+<!-- TERMS OF SERVICE & PRIVACY POLICY MODAL -->
+<div id="legalModal" class="legal-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="legalModalTitle">
+    <div class="legal-modal-card">
+        <div class="legal-modal-header">
+            <h3 id="legalModalTitle">Terms of Service</h3>
+            <button type="button" class="legal-close-btn" onclick="closeLegalModal()" aria-label="Close modal">&times;</button>
+        </div>
+
+        <div class="legal-tabs">
+            <button type="button" class="legal-tab-btn active" id="tabTermsBtn" onclick="switchLegalTab('terms')">Terms of Service</button>
+            <button type="button" class="legal-tab-btn" id="tabPrivacyBtn" onclick="switchLegalTab('privacy')">Privacy Policy</button>
+        </div>
+
+        <div class="legal-modal-body" id="legalModalBody"></div>
+
+        <div class="legal-modal-footer">
+            <button type="button" class="btn-secondary-modal" onclick="closeLegalModal()">Close</button>
+            <button type="button" class="btn-primary" style="width:auto;min-height:42px;padding:0 18px;" onclick="acceptLegalTerms()">Agree &amp; Check Box</button>
+        </div>
+    </div>
+</div>
+
 <script>
+    const LEGAL_CONTENT = {
+        terms: `
+            <h4>1. Acceptance of Terms</h4>
+            <p>By accessing or using AI Diet Planner, you agree to abide by these Terms of Service and use the platform responsibly for meal planning and nutrition guidance.</p>
+            <h4>2. Nutritional Guidance Disclaimer</h4>
+            <p>AI-generated meal plans and nutrition tips are for general guidance and meal planning purposes only and do not substitute for medical diagnosis or emergency clinical care.</p>
+            <h4>3. Account Security &amp; 2FA</h4>
+            <p>You are responsible for keeping your password confidential and completing verification steps such as Two-Factor Authentication when prompted.</p>
+        `,
+        privacy: `
+            <h4>1. Information We Collect</h4>
+            <p>We collect account information (such as your name, email address, and phone number for 2FA), profile preferences, meal plans, and consultation messages.</p>
+            <h4>2. How We Use Your Data</h4>
+            <p>Your data is used to generate personalized meal plans, deliver shared cooking guides, enable nutritionist communication, and protect your account.</p>
+            <h4>3. Data Protection</h4>
+            <p>We use access controls and database protections to safeguard user records and do not sell personal account details to third parties.</p>
+        `
+    };
+
+    function openLegalModal(tab = 'terms') {
+        const modal = document.getElementById('legalModal');
+        if (!modal) return;
+        switchLegalTab(tab);
+        modal.classList.add('active');
+    }
+
+    function closeLegalModal() {
+        const modal = document.getElementById('legalModal');
+        if (modal) modal.classList.remove('active');
+    }
+
+    function switchLegalTab(tab) {
+        const titleEl = document.getElementById('legalModalTitle');
+        const bodyEl = document.getElementById('legalModalBody');
+        const termsBtn = document.getElementById('tabTermsBtn');
+        const privacyBtn = document.getElementById('tabPrivacyBtn');
+
+        const isPrivacy = tab === 'privacy';
+        if (titleEl) titleEl.textContent = isPrivacy ? 'Privacy Policy' : 'Terms of Service';
+        if (bodyEl) bodyEl.innerHTML = isPrivacy ? LEGAL_CONTENT.privacy : LEGAL_CONTENT.terms;
+        if (termsBtn) termsBtn.classList.toggle('active', !isPrivacy);
+        if (privacyBtn) privacyBtn.classList.toggle('active', isPrivacy);
+    }
+
+    function acceptLegalTerms() {
+        const termsCheckbox = document.getElementById('terms');
+        if (termsCheckbox) {
+            termsCheckbox.checked = true;
+        }
+        closeLegalModal();
+    }
+
     function handlePasswordInput(input, iconId) {
         const icon = document.getElementById(iconId);
         if (input.value.length > 0) {
@@ -759,6 +979,23 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             icon.classList.add('fa-eye');
         }
     }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const legalModal = document.getElementById('legalModal');
+        if (legalModal) {
+            legalModal.addEventListener('click', (event) => {
+                if (event.target === legalModal) {
+                    closeLegalModal();
+                }
+            });
+        }
+    });
+
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            closeLegalModal();
+        }
+    });
 </script>
 
 </body>

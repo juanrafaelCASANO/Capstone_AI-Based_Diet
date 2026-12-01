@@ -1,21 +1,50 @@
-<?php 
-require_once 'config.php'; 
+<?php
+require_once 'config.php';
 
 $success_status = false;
+$error_message = '';
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    // Sanitize user input to prevent SQL injection
-    $name = mysqli_real_escape_string($conn, $_POST['name']);
-    $email = mysqli_real_escape_string($conn, $_POST['email']);
-    $message = mysqli_real_escape_string($conn, $_POST['message']);
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    $name = trim((string)($_POST['name'] ?? ''));
+    $email = trim((string)($_POST['email'] ?? ''));
+    $message = trim((string)($_POST['message'] ?? ''));
 
-    // Insert into database
-    $sql = "INSERT INTO contact_messages (name, email, message) VALUES ('$name', '$email', '$message')";
-    
-    if ($conn->query($sql)) {
-        $success_status = true;
+    if ($name === '' || $email === '' || $message === '') {
+        $error_message = 'Please fill in all required fields.';
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error_message = 'Please enter a valid email address.';
+    } elseif (!isset($conn)) {
+        $error_message = 'Database connection is not initialized in config.php.';
     } else {
-        echo "<script>alert('Error sending message: " . $conn->error . "');</script>";
+        try {
+            $sql = "INSERT INTO contact_messages (name, email, message) VALUES (:name, :email, :message)";
+
+            if ($conn instanceof PDO) {
+                $stmt = $conn->prepare($sql);
+                $stmt->execute([
+                    ':name' => $name,
+                    ':email' => $email,
+                    ':message' => $message
+                ]);
+                $success_status = true;
+            } elseif (class_exists('mysqli') && ($conn instanceof mysqli)) {
+                $mysqliSql = "INSERT INTO contact_messages (name, email, message) VALUES (?, ?, ?)";
+                $stmt = $conn->prepare($mysqliSql);
+                if (!$stmt) {
+                    throw new Exception($conn->error);
+                }
+                $stmt->bind_param("sss", $name, $email, $message);
+                if (!$stmt->execute()) {
+                    throw new Exception($stmt->error);
+                }
+                $stmt->close();
+                $success_status = true;
+            } else {
+                $error_message = 'Unsupported database connection type in config.php.';
+            }
+        } catch (Throwable $e) {
+            $error_message = 'Error sending message: ' . $e->getMessage();
+        }
     }
 }
 ?>
@@ -40,6 +69,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             --primary:#16a36a;
             --primary-dark:#08734a;
             --primary-soft:#e3f6ed;
+            --danger:#b42318;
+            --danger-soft:#fef3f2;
             --dark:#071a12;
             --dark-2:#0d281d;
             --shadow:0 24px 70px rgba(7,26,18,.10);
@@ -296,6 +327,21 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             font-size: 14px;
             animation: slideDown 0.4s ease-out forwards;
         }
+
+        .alert-error {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 16px 20px;
+            background: var(--danger-soft);
+            color: var(--danger);
+            border: 1px solid rgba(180, 35, 24, 0.2);
+            border-radius: 14px;
+            margin-bottom: 30px;
+            font-weight: 600;
+            font-size: 14px;
+            animation: slideDown 0.4s ease-out forwards;
+        }
         
         .alert-icon {
             width: 28px;
@@ -306,6 +352,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             place-items: center;
             border-radius: 50%;
             font-size: 12px;
+            flex-shrink: 0;
+        }
+
+        .alert-error .alert-icon {
+            background: var(--danger);
         }
 
         @keyframes slideDown {
@@ -395,22 +446,27 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                         <div class="alert-icon">✓</div>
                         <div>Your message has been sent! Our team will get back to you soon.</div>
                     </div>
+                <?php elseif($error_message !== ''): ?>
+                    <div class="alert-error">
+                        <div class="alert-icon">!</div>
+                        <div><?php echo htmlspecialchars($error_message); ?></div>
+                    </div>
                 <?php endif; ?>
 
                 <form method="POST" action="contact.php">
                     <div class="form-group">
                         <label for="name">Full Name</label>
-                        <input type="text" id="name" name="name" class="form-control" placeholder="Enter your full name" required>
+                        <input type="text" id="name" name="name" class="form-control" placeholder="Enter your full name" value="<?php echo !$success_status ? htmlspecialchars($_POST['name'] ?? '') : ''; ?>" required>
                     </div>
 
                     <div class="form-group">
                         <label for="email">Email Address</label>
-                        <input type="email" id="email" name="email" class="form-control" placeholder="Enter your email address" required>
+                        <input type="email" id="email" name="email" class="form-control" placeholder="Enter your email address" value="<?php echo !$success_status ? htmlspecialchars($_POST['email'] ?? '') : ''; ?>" required>
                     </div>
 
                     <div class="form-group">
                         <label for="message">Message</label>
-                        <textarea id="message" name="message" class="form-control" placeholder="How can we help you?" required></textarea>
+                        <textarea id="message" name="message" class="form-control" placeholder="How can we help you?" required><?php echo !$success_status ? htmlspecialchars($_POST['message'] ?? '') : ''; ?></textarea>
                     </div>
 
                     <button type="submit" class="btn-primary submit-btn">Send Message <span>→</span></button>
