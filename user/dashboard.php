@@ -83,9 +83,9 @@ function buildMealCacheKey($mealId, $title, $goal) {
     $normTitle = strtolower(preg_replace('/\s+/', ' ', trim($title)));
     $normGoal = strtolower(preg_replace('/\s+/', ' ', trim($goal)));
     if ((int)$mealId > 0) {
-        return 'plan_' . (int)$mealId . '_' . md5($normTitle . '|' . $normGoal);
+        return 'plan_en_v2_' . (int)$mealId . '_' . md5($normTitle . '|' . $normGoal);
     }
-    return 'meal_' . md5($normTitle . '|' . $normGoal);
+    return 'meal_en_v2_' . md5($normTitle . '|' . $normGoal);
 }
 
 function getSharedInstructionCacheFile() {
@@ -174,14 +174,14 @@ function buildFallbackCookingInstructions($title, $goal, $description) {
     $cleanTitle = trim($title) !== '' ? trim($title) : 'Meal Plan';
     $cleanGoal = trim($goal) !== '' ? trim($goal) : 'Balanced Nutrition';
     $steps = [
-        "1. Ihanda at hugasan nang maigi ang lahat ng sangkap para sa {$cleanTitle} ({$cleanGoal}) bago magsimula.",
-        "2. Hiwain nang pantay-pantay ang mga sangkap upang maging pantay rin ang pagkaluto.",
-        "3. Painitin ang kawali o baking dish sa katamtamang apoy at lagyan ng kaunting mantika o cooking spray.",
-        "4. Lutuin muna ang pangunahing sangkap hanggang bahagyang pumula o lumambot, saka isunod ang natitirang sangkap.",
-        "5. Timplahan nang katamtaman at iwasan ang labis na pampalasa upang mapanatili ang tamang macros, pagkatapos ay ihain nang mainit."
+        "1. Prepare Ingredients: Wash and prep all ingredients for {$cleanTitle} ({$cleanGoal}) before cooking.",
+        "2. Chop Evenly: Cut vegetables, proteins, and other ingredients into uniform pieces for even cooking.",
+        "3. Heat Pan: Warm a skillet or baking dish over medium heat with a light amount of oil or cooking spray.",
+        "4. Cook Main Ingredients: Cook the primary ingredients until lightly browned or tender, then add the remaining items.",
+        "5. Season & Serve: Season to taste while keeping excess salt or heavy sauces in check, then serve warm."
     ];
     if (trim($description) !== '') {
-        $steps[0] = "1. Ihanda ang mga sangkap para sa {$cleanTitle} ({$description}).";
+        $steps[0] = "1. Prepare Ingredients: Gather and prep ingredients for {$cleanTitle} ({$description}).";
     }
     return implode("\n", $steps);
 }
@@ -192,7 +192,7 @@ function generateCookingInstructionsWithAI($title, $goal, $calories, $carbs, $fa
         return buildFallbackCookingInstructions($title, $goal, $description);
     }
 
-    $prompt = "Gumawa ng malinaw at madaling sundan na step-by-step cooking instructions (4 hanggang 6 hakbang, naka-numbered list) sa Tagalog/Filipino para sa meal plan na ito:\n"
+    $prompt = "Create clear, concise, and easy-to-follow step-by-step cooking instructions (4 to 6 numbered steps) in English for this meal plan:\n"
         . "Meal Name: {$title}\n"
         . "Goal/Category: {$goal}\n"
         . "Calories: {$calories} kcal/day\n"
@@ -204,7 +204,7 @@ function generateCookingInstructionsWithAI($title, $goal, $calories, $carbs, $fa
         'temperature' => 0.3,
         'max_tokens' => 350,
         'messages' => [
-            ['role' => 'system', 'content' => 'Ikaw ay isang culinary at nutrition assistant. Magbigay ng malinaw na cooking instructions nang walang extra intro o outro.'],
+            ['role' => 'system', 'content' => 'You are a helpful culinary and nutrition assistant. Always respond strictly in clear English with numbered steps and no extra intro or outro.'],
             ['role' => 'user', 'content' => $prompt]
         ]
     ];
@@ -227,7 +227,7 @@ function generateCookingInstructionsWithAI($title, $goal, $calories, $carbs, $fa
         $json = json_decode($response, true);
         $content = trim((string)($json['choices'][0]['message']['content'] ?? ''));
         if ($content !== '') {
-            return $content;
+            return str_replace('**', '', $content);
         }
     }
 
@@ -254,29 +254,27 @@ if (isset($_GET['action']) && $_GET['action'] === 'ai_instructions') {
 
     $cacheKey = buildMealCacheKey($mealId, $title, $goal);
 
-    // 1. Kung may saved instruction na sa DB row, i-cache at ibalik agad nang hindi tumatawag sa AI
     if ($existingInstructions !== '') {
-        writeSharedInstructionCache($cacheKey, $existingInstructions);
+        $cleanExisting = str_replace('**', '', $existingInstructions);
+        writeSharedInstructionCache($cacheKey, $cleanExisting);
         echo json_encode([
             'ok' => true,
             'cached' => true,
-            'instructions' => $existingInstructions
+            'instructions' => $cleanExisting
         ]);
         exit;
     }
 
-    // 2. Kung may naka-save na sa shared cache mula sa ibang user, ibalik agad (zero extra AI cost)
     $cachedInstructions = readSharedInstructionCache($cacheKey);
     if ($cachedInstructions !== null && trim($cachedInstructions) !== '') {
         echo json_encode([
             'ok' => true,
             'cached' => true,
-            'instructions' => $cachedInstructions
+            'instructions' => str_replace('**', '', $cachedInstructions)
         ]);
         exit;
     }
 
-    // 3. Unang beses pa lang na-request ang plan na ito: tumawag sa AI at i-save para sa lahat ng users
     $generated = generateCookingInstructionsWithAI($title, $goal, $calories, $carbs, $fats, $description);
     writeSharedInstructionCache($cacheKey, $generated);
     saveInstructionsToMealTable($conn, $mealId, $generated);
@@ -358,12 +356,12 @@ function fetchLatestMealPlans($conn, $limit = 6) {
             : 0;
         $fats = $fatsNum > 0 ? $fatsNum : $estimated['fats'];
 
-        $savedInstructions = trim((string)($r['saved_instructions'] ?? ''));
+        $savedInstructions = str_replace('**', '', trim((string)($r['saved_instructions'] ?? '')));
         if ($savedInstructions === '') {
             $cacheKey = buildMealCacheKey($mealId, $title, $goal);
             $cached = readSharedInstructionCache($cacheKey);
             if ($cached !== null) {
-                $savedInstructions = $cached;
+                $savedInstructions = str_replace('**', '', $cached);
             }
         }
 
@@ -1282,6 +1280,12 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
+function formatPlainInstructions(text) {
+  return String(text ?? '')
+    .replace(/\*\*/g, '')
+    .trim();
+}
+
 function renderMealPlansGrid(meals) {
   const grid = document.getElementById('latestMealPlansGrid');
   if (!grid) return;
@@ -1357,7 +1361,7 @@ async function openMealPlanModal(meal, snapshotIdx = -1) {
   modal.classList.add('active');
 
   if (meal.instructions && String(meal.instructions).trim() !== '') {
-    instEl.textContent = meal.instructions;
+    instEl.textContent = formatPlainInstructions(meal.instructions);
     tagEl.textContent = 'Shared Guide';
     return;
   }
@@ -1385,11 +1389,12 @@ async function openMealPlanModal(meal, snapshotIdx = -1) {
     if (requestToken !== activeModalRequestToken) return;
 
     if (data && data.ok && data.instructions) {
-      instEl.textContent = data.instructions;
+      const cleanedInst = formatPlainInstructions(data.instructions);
+      instEl.textContent = cleanedInst;
       tagEl.textContent = data.cached ? 'Shared Guide' : 'Saved for All Users';
-      meal.instructions = data.instructions;
+      meal.instructions = cleanedInst;
       if (snapshotIdx >= 0 && currentMealsSnapshot[snapshotIdx]) {
-        currentMealsSnapshot[snapshotIdx].instructions = data.instructions;
+        currentMealsSnapshot[snapshotIdx].instructions = cleanedInst;
       }
     } else {
       instEl.textContent = '1. Prepare fresh ingredients.\n2. Cook evenly until done and serve warm.';
@@ -1603,3 +1608,4 @@ document.getElementById('logoutModal').addEventListener('click', function(e) {
 </script>
 </body>
 </html>
+```[cite: 15, 17, 18]
