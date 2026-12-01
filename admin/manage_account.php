@@ -950,11 +950,12 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
                     </div>
                     <select id="nutritionist_type" name="nutritionist_type" required>
                         <option value="" disabled selected>Select Type of Nutritionist</option>
-                        <option value="Registered Nutritionist-Dietitian (RND)">Registered Nutritionist-Dietitian (RND)</option>
                         <option value="Clinical Nutritionist">Clinical Nutritionist</option>
                         <option value="Sports Nutritionist">Sports Nutritionist</option>
-                        <option value="Public Health / Community Nutritionist">Public Health / Community Nutritionist</option>
-                        <option value="Pediatric / Family Nutritionist">Pediatric / Family Nutritionist</option>
+                        <option value="Pediatric Nutritionist">Pediatric Nutritionist</option>
+                        <option value="Holistic Nutritionist">Holistic Nutritionist</option>
+                        <option value="Public Health Nutritionist">Public Health Nutritionist</option>
+                        <option value="General Dietitian">General Dietitian</option>
                     </select>
                 </div>
 
