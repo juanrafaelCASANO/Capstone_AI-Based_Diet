@@ -8,12 +8,15 @@ if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'admin') {
 }
 
 $message = "";
+$uploadWarning = "";
 
 /**
  * Nag-a-upload ng meal photo sa Supabase Storage bucket at nagbabalik ng public URL.
- * Nagbabalik ng empty string kung hindi na-configure o nag-fail ang upload.
+ * Kapag may error, nilalagyan nito ang $errorDetail para malinaw kung ano ang nangyari.
  */
-function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos'): string {
+function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', ?string &$errorDetail = null): string {
+    $errorDetail = null;
+
     $supabaseUrl = rtrim((string)(
         getenv('SUPABASE_URL')
         ?: ($_ENV['SUPABASE_URL'] ?? (defined('SUPABASE_URL') ? SUPABASE_URL : ''))
@@ -27,7 +30,18 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos'):
         )))
     );
 
-    if ($supabaseUrl === '' || $serviceKey === '' || empty($file['tmp_name'])) {
+    if ($supabaseUrl === '' || $serviceKey === '') {
+        $errorDetail = "Hindi naka-set ang SUPABASE_URL o SUPABASE_KEY sa environment.";
+        return '';
+    }
+
+    if (empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
+        $errorDetail = "Walang valid na temporary uploaded file na natanggap.";
+        return '';
+    }
+
+    if (!function_exists('curl_init')) {
+        $errorDetail = "Hindi naka-enable ang PHP cURL extension sa server.";
         return '';
     }
 
@@ -42,12 +56,26 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos'):
 
     $fileData = @file_get_contents($file['tmp_name']);
     if ($fileData === false) {
+        $errorDetail = "Hindi mabasa ang uploaded file mula sa temporary folder.";
         return '';
     }
 
-    $mimeType = function_exists('mime_content_type')
-        ? (@mime_content_type($file['tmp_name']) ?: 'image/jpeg')
-        : 'image/jpeg';
+    $mimeType = 'image/jpeg';
+    if (function_exists('finfo_open')) {
+        $finfo = @finfo_open(FILEINFO_MIME_TYPE);
+        if ($finfo) {
+            $detected = @finfo_file($finfo, $file['tmp_name']);
+            if (is_string($detected) && $detected !== '') {
+                $mimeType = $detected;
+            }
+            @finfo_close($finfo);
+        }
+    } elseif (function_exists('mime_content_type')) {
+        $detected = @mime_content_type($file['tmp_name']);
+        if (is_string($detected) && $detected !== '') {
+            $mimeType = $detected;
+        }
+    }
 
     $ch = curl_init($uploadUrl);
     curl_setopt_array($ch, [
@@ -64,13 +92,25 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos'):
     ]);
 
     $response = curl_exec($ch);
+    $curlErr  = curl_error($ch);
     $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    if ($response !== false && $httpCode >= 200 && $httpCode < 300) {
+    if ($response === false) {
+        $errorDetail = "cURL error sa Supabase Storage: " . ($curlErr !== '' ? $curlErr : 'Unknown error');
+        return '';
+    }
+
+    if ($httpCode >= 200 && $httpCode < 300) {
         return $supabaseUrl . '/storage/v1/object/public/' . rawurlencode($bucket) . '/' . rawurlencode($objectName);
     }
 
+    $decoded = json_decode((string)$response, true);
+    $apiMsg = is_array($decoded)
+        ? (string)($decoded['message'] ?? $decoded['error'] ?? $response)
+        : trim((string)$response);
+
+    $errorDetail = "Supabase Storage HTTP {$httpCode}: " . ($apiMsg !== '' ? $apiMsg : 'Upload rejected');
     return '';
 }
 
@@ -81,38 +121,51 @@ if (isset($_POST['add_meal'])) {
     $calories = (int)($_POST['calories'] ?? 0);
 
     $photo_path = "";
-    if (!empty($_FILES['photo']['name']) && (int)($_FILES['photo']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
-        // 1. Subukan muna ang persistent upload sa Supabase Storage
-        $photo_path = uploadMealPhotoToSupabase($_FILES['photo'], 'meal-photos');
+    $hasSelectedPhoto = !empty($_FILES['photo']['name']);
+    $uploadErrorCode  = (int)($_FILES['photo']['error'] ?? UPLOAD_ERR_NO_FILE);
 
-        // 2. Fallback sa local uploads/meals kung hindi pa naka-set ang Supabase URL/Key
+    if ($hasSelectedPhoto && $uploadErrorCode === UPLOAD_ERR_OK) {
+        $supabaseErr = null;
+        $photo_path = uploadMealPhotoToSupabase($_FILES['photo'], 'meal-photos', $supabaseErr);
+
         if ($photo_path === '') {
             $target_dir = "../uploads/meals/";
             if (!is_dir($target_dir)) {
-                mkdir($target_dir, 0777, true);
+                @mkdir($target_dir, 0777, true);
             }
 
             $file_name = time() . "_" . preg_replace("/[^A-Za-z0-9._-]/", "_", basename($_FILES["photo"]["name"]));
             $target_file = $target_dir . $file_name;
 
-            if (move_uploaded_file($_FILES["photo"]["tmp_name"], $target_file)) {
+            if (@move_uploaded_file($_FILES["photo"]["tmp_name"], $target_file)) {
                 $photo_path = "uploads/meals/" . $file_name;
+                $uploadWarning = "Na-save sa local folder ang image dahil nag-fail ang Supabase Storage upload (" . ($supabaseErr ?? 'check bucket/key') . "). Hindi ito magiging persistent kung mag-restart ang server.";
+            } else {
+                $uploadWarning = "Hindi na-upload ang image: " . ($supabaseErr ?? 'Unknown upload failure');
             }
         }
+    } elseif ($hasSelectedPhoto && $uploadErrorCode !== UPLOAD_ERR_NO_FILE) {
+        $uploadWarning = "File upload error code: {$uploadErrorCode}.";
     }
 
-    // Fetch the next ID value manually for PostgreSQL
-    $id_stmt = $conn->query("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM meal_plans");
-    $next_id = $id_stmt->fetchColumn();
+    if ($uploadWarning === '') {
+        try {
+            $id_stmt = $conn->query("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM meal_plans");
+            $next_id = (int)$id_stmt->fetchColumn();
 
-    // Include id in the INSERT statement
-    $stmt = $conn->prepare("INSERT INTO meal_plans (id, title, description, goal, calories, photo) VALUES (?, ?, ?, ?, ?, ?)");
+            $stmt = $conn->prepare("INSERT INTO meal_plans (id, title, description, goal, calories, photo) VALUES (?, ?, ?, ?, ?, ?)");
 
-    if ($stmt->execute([$next_id, $title, $description, $goal, $calories, $photo_path])) {
-        header("Location: meals.php?msg=added");
-        exit();
+            if ($stmt->execute([$next_id, $title, $description, $goal, $calories, $photo_path])) {
+                header("Location: meals.php?msg=added");
+                exit();
+            } else {
+                $message = "Error occurred while adding meal.";
+            }
+        } catch (PDOException $e) {
+            $message = "Database error: " . $e->getMessage();
+        }
     } else {
-        $message = "Error occurred while adding meal.";
+        $message = $uploadWarning;
     }
 }
 ?>
@@ -399,6 +452,7 @@ a {
   display: flex;
   align-items: center;
   gap: 10px;
+  line-height: 1.45;
 }
 
 .meal-form-card {
