@@ -9,6 +9,131 @@ if(!isset($_SESSION['user_id'])){
 
 $user_id = $_SESSION['user_id'];
 
+// Helper para malaman kung existing ang table sa kasalukuyang schema
+function dbTableExists($conn, $tableName) {
+    try {
+        $stmt = $conn->prepare("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = CURRENT_SCHEMA() AND table_name = ?");
+        $stmt->execute([$tableName]);
+        return (int)$stmt->fetchColumn() > 0;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+// Helper para malaman ang existing columns ng isang table
+function dbTableColumns($conn, $tableName) {
+    try {
+        $stmt = $conn->prepare("SELECT column_name FROM information_schema.columns WHERE table_schema = CURRENT_SCHEMA() AND table_name = ?");
+        $stmt->execute([$tableName]);
+        return $stmt->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Exception $e) {
+        return [];
+    }
+}
+
+function pickFirstCol($columns, $candidates, $fallback = null) {
+    foreach ($candidates as $col) {
+        if (in_array($col, $columns, true)) {
+            return $col;
+        }
+    }
+    return $fallback;
+}
+
+function normalizeMealImageUrl($rawImg) {
+    $img = trim((string)$rawImg);
+    if ($img === '') {
+        return 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';
+    }
+    if (strpos($img, 'http://') === 0 || strpos($img, 'https://') === 0 || strpos($img, '/') === 0) {
+        return $img;
+    }
+    if (strpos($img, '../') === 0) {
+        return $img;
+    }
+    if (strpos($img, 'uploads/') === 0) {
+        return '../' . $img;
+    }
+    return '../uploads/meals/' . $img;
+}
+
+// Fetch latest meal plans added by admin or nutritionist
+function fetchLatestMealPlans($conn, $limit = 6) {
+    $candidateTables = ['meal_plans', 'meals', 'diet_plans'];
+    $targetTable = null;
+    foreach ($candidateTables as $tbl) {
+        if (dbTableExists($conn, $tbl)) {
+            $targetTable = $tbl;
+            break;
+        }
+    }
+
+    if (!$targetTable) {
+        return [];
+    }
+
+    $cols = dbTableColumns($conn, $targetTable);
+    if (empty($cols)) {
+        return [];
+    }
+
+    $idCol = pickFirstCol($cols, ['id', 'meal_id', 'plan_id'], $cols[0]);
+    $titleCol = pickFirstCol($cols, ['title', 'name', 'meal_name', 'plan_name'], null);
+    $goalCol = pickFirstCol($cols, ['goal', 'category', 'diet_type', 'tag'], null);
+    $descCol = pickFirstCol($cols, ['description', 'details', 'summary', 'notes'], null);
+    $kcalCol = pickFirstCol($cols, ['calories', 'kcal', 'daily_calories', 'calorie_count'], null);
+    $imgCol = pickFirstCol($cols, ['image_url', 'image', 'photo', 'thumbnail', 'img'], null);
+    $detailsCol = pickFirstCol($cols, ['ingredients', 'meal_breakdown', 'schedule', 'items'], null);
+    $createdCol = pickFirstCol($cols, ['created_at', 'updated_at', $idCol], $idCol);
+
+    $selectParts = ["\"{$idCol}\" AS meal_id"];
+    $selectParts[] = $titleCol ? "\"{$titleCol}\" AS title" : "'Balanced Meal Plan' AS title";
+    $selectParts[] = $goalCol ? "\"{$goalCol}\" AS goal" : "'Weight Loss' AS goal";
+    $selectParts[] = $descCol ? "\"{$descCol}\" AS description" : "'Personalized nutrition plan tailored to your daily goals.' AS description";
+    $selectParts[] = $kcalCol ? "\"{$kcalCol}\" AS calories" : "350 AS calories";
+    $selectParts[] = $imgCol ? "\"{$imgCol}\" AS image_path" : "'' AS image_path";
+    $selectParts[] = $detailsCol ? "\"{$detailsCol}\" AS extra_details" : "'' AS extra_details";
+
+    $sql = "SELECT " . implode(', ', $selectParts) . " FROM \"{$targetTable}\" ORDER BY \"{$createdCol}\" DESC, \"{$idCol}\" DESC LIMIT " . (int)$limit;
+    $stmt = $conn->query($sql);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $formatted = [];
+    foreach ($rows as $r) {
+        $rawKcal = $r['calories'] ?? 0;
+        $kcalNum = is_numeric($rawKcal) ? (int)$rawKcal : (int)preg_replace('/[^0-9]/', '', (string)$rawKcal);
+        $formatted[] = [
+            'id' => (int)($r['meal_id'] ?? 0),
+            'title' => trim((string)($r['title'] ?? 'Meal Plan')) ?: 'Meal Plan',
+            'goal' => trim((string)($r['goal'] ?? 'General Wellness')) ?: 'General Wellness',
+            'description' => trim((string)($r['description'] ?? 'Nutrition plan created for your daily routine.')),
+            'calories' => $kcalNum > 0 ? $kcalNum : 350,
+            'image' => normalizeMealImageUrl($r['image_path'] ?? ''),
+            'extra_details' => trim((string)($r['extra_details'] ?? ''))
+        ];
+    }
+
+    return $formatted;
+}
+
+// Endpoint para sa real-time update check nang hindi nire-reload ang buong page
+if (isset($_GET['action']) && $_GET['action'] === 'latest_meals') {
+    header('Content-Type: application/json');
+    try {
+        $meals = fetchLatestMealPlans($conn, 6);
+        $topId = !empty($meals) ? $meals[0]['id'] : 0;
+        echo json_encode([
+            'ok' => true,
+            'top_id' => $topId,
+            'count' => count($meals),
+            'meals' => $meals
+        ]);
+    } catch (Exception $e) {
+        echo json_encode(['ok' => false, 'meals' => []]);
+    }
+    exit;
+}
+
 $stmt = $conn->prepare("SELECT fullname FROM users WHERE id = ?");
 $stmt->execute([$user_id]);
 $user = $stmt->fetch();
@@ -21,6 +146,7 @@ if (!$user) {
 
 $unread_count = 0;
 $latest_message = null;
+$latest_meals = [];
 
 try {
     // Count unread messages received by this user
@@ -45,6 +171,12 @@ try {
 } catch (Exception $e) {
     $unread_count = 0;
 }
+
+try {
+    $latest_meals = fetchLatestMealPlans($conn, 6);
+} catch (Exception $e) {
+    $latest_meals = [];
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -60,6 +192,7 @@ try {
   --navy:#173b32;
   --navy-2:#245848;
   --green:#3b8f63;
+  --green-dark:#128052;
   --green-soft:#e8f5ed;
   --cream:#f7faf6;
   --card:#ffffff;
@@ -210,7 +343,6 @@ a{color:inherit}
 .btn-primary{background:var(--green);color:#fff;box-shadow:0 8px 18px rgba(59,143,99,.2)}
 .btn-secondary{background:#fff;color:var(--navy);border-color:var(--border)}
 
-/* TRANSPARENT BACKGROUND & OUTLINE / DROP-SHADOW PARA SA HORN VISIBILITY */
 .hero-stat{
   position:relative;z-index:1;background:transparent;border:none;
   border-radius:18px;padding:0;box-shadow:none;text-align:center;
@@ -233,6 +365,195 @@ a{color:inherit}
 .section-title{display:flex;align-items:end;justify-content:space-between;gap:15px;margin:30px 0 14px}
 .section-title h3{margin:0;font-size:18px}
 .section-title p{margin:0;color:var(--muted);font-size:13px}
+
+.live-pill{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;font-weight:700;color:#15803d;
+  background:#dcfce7;border:1px solid #bbf7d0;
+  padding:6px 12px;border-radius:999px;
+}
+.live-dot{
+  width:8px;height:8px;border-radius:50%;background:#16a34a;
+  animation:pulseDot 1.8s infinite;
+}
+@keyframes pulseDot{
+  0%,100%{opacity:1;transform:scale(1)}
+  50%{opacity:.45;transform:scale(1.25)}
+}
+
+/* BROWSE-STYLE MEAL PLAN CARDS */
+.meal-plan-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:20px;
+}
+.meal-plan-card{
+  background:var(--card);
+  border:1px solid var(--border);
+  border-radius:20px;
+  overflow:hidden;
+  box-shadow:0 8px 24px rgba(27,61,48,.06);
+  display:flex;
+  flex-direction:column;
+  transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease;
+}
+.meal-plan-card:hover{
+  transform:translateY(-4px);
+  box-shadow:var(--shadow);
+  border-color:#cde0d4;
+}
+.meal-plan-thumb{
+  width:100%;
+  height:185px;
+  background:#eef5f0;
+  overflow:hidden;
+}
+.meal-plan-thumb img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  display:block;
+}
+.meal-plan-body{
+  padding:18px;
+  display:flex;
+  flex-direction:column;
+  flex:1;
+}
+.meal-goal-badge{
+  display:inline-block;
+  align-self:flex-start;
+  background:#e6f4ec;
+  color:#15803d;
+  font-size:11.5px;
+  font-weight:700;
+  padding:4px 10px;
+  border-radius:8px;
+  margin-bottom:10px;
+}
+.meal-plan-title{
+  margin:0 0 6px;
+  font-size:19px;
+  font-weight:800;
+  color:#102019;
+}
+.meal-plan-desc{
+  margin:0 0 14px;
+  font-size:13.5px;
+  color:var(--muted);
+  line-height:1.5;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+  flex:1;
+}
+.meal-plan-kcal{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:13px;
+  font-weight:700;
+  color:#1e293b;
+  margin-bottom:14px;
+}
+.btn-view-plan{
+  width:100%;
+  min-height:42px;
+  border:none;
+  border-radius:10px;
+  background:linear-gradient(135deg,#159962,#0b7c4d);
+  color:#fff;
+  font-size:14px;
+  font-weight:700;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  box-shadow:0 6px 16px rgba(11,124,77,.2);
+  transition:transform .2s ease,box-shadow .2s ease;
+}
+.btn-view-plan:hover{
+  transform:translateY(-1px);
+  box-shadow:0 9px 20px rgba(11,124,77,.28);
+}
+
+.meal-empty-box{
+  grid-column:1 / -1;
+  background:#fff;
+  border:1px dashed #cbd5e1;
+  border-radius:18px;
+  padding:32px 20px;
+  text-align:center;
+  color:var(--muted);
+}
+
+/* VIEW PLAN MODAL */
+.plan-modal-overlay{
+  position:fixed;inset:0;
+  background:rgba(15,23,42,.58);
+  backdrop-filter:blur(4px);
+  display:none;
+  align-items:center;
+  justify-content:center;
+  padding:18px;
+  z-index:9998;
+}
+.plan-modal-overlay.active{display:flex;}
+.plan-modal-card{
+  width:100%;
+  max-width:560px;
+  background:#fff;
+  border-radius:22px;
+  overflow:hidden;
+  box-shadow:0 24px 60px rgba(15,23,42,.28);
+  max-height:90vh;
+  overflow-y:auto;
+}
+.plan-modal-hero{
+  position:relative;
+  height:220px;
+  background:#eef5f0;
+}
+.plan-modal-hero img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  display:block;
+}
+.plan-modal-close{
+  position:absolute;
+  top:12px;
+  right:12px;
+  width:36px;
+  height:36px;
+  border-radius:50%;
+  border:none;
+  background:rgba(255,255,255,.92);
+  color:#111827;
+  font-size:18px;
+  cursor:pointer;
+  display:grid;
+  place-items:center;
+  box-shadow:0 4px 12px rgba(0,0,0,.15);
+}
+.plan-modal-body{padding:22px 24px 26px;}
+.plan-modal-title{margin:8px 0 10px;font-size:22px;font-weight:800;color:#111827;}
+.plan-modal-kcal{font-size:14px;font-weight:700;color:#15803d;margin-bottom:12px;display:inline-flex;align-items:center;gap:6px;}
+.plan-modal-desc{margin:0 0 14px;font-size:14px;color:#475569;line-height:1.6;white-space:pre-line;}
+.plan-modal-extra{
+  background:#f4f9f6;
+  border:1px solid #d9ebe1;
+  border-radius:12px;
+  padding:12px 14px;
+  font-size:13px;
+  color:#193028;
+  line-height:1.55;
+  margin-bottom:18px;
+  white-space:pre-line;
+}
+.plan-modal-actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}
 
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .card{
@@ -364,6 +685,9 @@ a{color:inherit}
 }
 
 .overlay{display:none}
+@media(max-width:1024px){
+  .meal-plan-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media(max-width:900px){
   .sidebar{width:240px;flex-basis:240px}
   .hero{grid-template-columns:1fr}
@@ -384,6 +708,7 @@ a{color:inherit}
   .menu-btn{display:grid;place-items:center}
   .topbar{align-items:center;margin-bottom:20px}
   .profile-name{display:none}
+  .meal-plan-grid{grid-template-columns:1fr}
   .cards{grid-template-columns:1fr}
   .hero{padding:22px;border-radius:19px}
   .hero h2{font-size:29px}
@@ -467,6 +792,41 @@ a{color:inherit}
       </div>
     </section>
 
+    <!-- LATEST ADDED MEAL PLANS (AUTO-SYNCED WHEN ADMIN OR NUTRITIONIST ADDS ONE) -->
+    <div class="section-title">
+      <div>
+        <h3>Latest Meal Plans</h3>
+        <p>Automatically updates when an admin or nutritionist adds a new meal plan.</p>
+      </div>
+      <span class="live-pill"><span class="live-dot"></span>Live Sync</span>
+    </div>
+
+    <section class="meal-plan-grid" id="latestMealPlansGrid">
+      <?php if (!empty($latest_meals)): ?>
+        <?php foreach ($latest_meals as $meal): ?>
+          <article class="meal-plan-card" data-meal-id="<?php echo (int)$meal['id']; ?>">
+            <div class="meal-plan-thumb">
+              <img src="<?php echo htmlspecialchars($meal['image']); ?>" alt="<?php echo htmlspecialchars($meal['title']); ?>" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';">
+            </div>
+            <div class="meal-plan-body">
+              <span class="meal-goal-badge"><?php echo htmlspecialchars($meal['goal']); ?></span>
+              <h4 class="meal-plan-title"><?php echo htmlspecialchars($meal['title']); ?></h4>
+              <p class="meal-plan-desc"><?php echo htmlspecialchars($meal['description']); ?></p>
+              <div class="meal-plan-kcal">🔥 <?php echo number_format((int)$meal['calories']); ?> kcal/day</div>
+              <button type="button" class="btn-view-plan" onclick='openMealPlanModal(<?php echo json_encode($meal); ?>)'>
+                View Plan
+              </button>
+            </div>
+          </article>
+        <?php endforeach; ?>
+      <?php else: ?>
+        <div class="meal-empty-box">
+          <p style="margin:0 0 8px;font-weight:700;color:var(--text);">No meal plans added yet.</p>
+          <p style="margin:0;font-size:13px;">New meal plans added by an admin or nutritionist will appear here automatically.</p>
+        </div>
+      <?php endif; ?>
+    </section>
+
     <div class="section-title">
       <div>
         <h3>Get started</h3>
@@ -538,6 +898,27 @@ a{color:inherit}
   <?php endif; ?>
 </div>
 
+<!-- VIEW PLAN MODAL -->
+<div id="viewPlanModal" class="plan-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="planModalTitle">
+  <div class="plan-modal-card">
+    <div class="plan-modal-hero">
+      <img id="planModalImg" src="" alt="Meal Plan Preview">
+      <button type="button" class="plan-modal-close" onclick="closeMealPlanModal()" aria-label="Close modal">&times;</button>
+    </div>
+    <div class="plan-modal-body">
+      <span id="planModalGoal" class="meal-goal-badge"></span>
+      <h3 id="planModalTitle" class="plan-modal-title"></h3>
+      <div id="planModalKcal" class="plan-modal-kcal"></div>
+      <p id="planModalDesc" class="plan-modal-desc"></p>
+      <div id="planModalExtra" class="plan-modal-extra" style="display:none;"></div>
+      <div class="plan-modal-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeMealPlanModal()">Close</button>
+        <a id="planModalUseBtn" href="generate_weekly.php" class="btn btn-primary">Use in Weekly Plan →</a>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- LOGOUT CONFIRMATION MODAL -->
 <div id="logoutModal" class="logout-modal-overlay">
   <div class="logout-modal-card">
@@ -562,8 +943,139 @@ if (typeof rive !== 'undefined' && rive.suppressDeprecationWarnings) {
 
 let mascotRive = null;
 let mascotInputs = {};
+const FALLBACK_MEAL_IMG = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';
+let currentTopMealId = <?php echo !empty($latest_meals) ? (int)$latest_meals[0]['id'] : 0; ?>;
+let currentMealsSnapshot = <?php echo json_encode($latest_meals); ?>;
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function renderMealPlansGrid(meals) {
+  const grid = document.getElementById('latestMealPlansGrid');
+  if (!grid) return;
+
+  if (!Array.isArray(meals) || meals.length === 0) {
+    grid.innerHTML = `
+      <div class="meal-empty-box">
+        <p style="margin:0 0 8px;font-weight:700;color:var(--text);">No meal plans added yet.</p>
+        <p style="margin:0;font-size:13px;">New meal plans added by an admin or nutritionist will appear here automatically.</p>
+      </div>
+    `;
+    return;
+  }
+
+  grid.innerHTML = meals.map((meal, idx) => {
+    const safeImg = escapeHtml(meal.image || FALLBACK_MEAL_IMG);
+    const safeTitle = escapeHtml(meal.title || 'Meal Plan');
+    const safeGoal = escapeHtml(meal.goal || 'General Wellness');
+    const safeDesc = escapeHtml(meal.description || 'Personalized nutrition plan tailored to your daily goals.');
+    const kcalFormatted = Number(meal.calories || 350).toLocaleString();
+    return `
+      <article class="meal-plan-card" data-meal-id="${Number(meal.id || 0)}">
+        <div class="meal-plan-thumb">
+          <img src="${safeImg}" alt="${safeTitle}" onerror="this.src='${FALLBACK_MEAL_IMG}';">
+        </div>
+        <div class="meal-plan-body">
+          <span class="meal-goal-badge">${safeGoal}</span>
+          <h4 class="meal-plan-title">${safeTitle}</h4>
+          <p class="meal-plan-desc">${safeDesc}</p>
+          <div class="meal-plan-kcal">🔥 ${kcalFormatted} kcal/day</div>
+          <button type="button" class="btn-view-plan" onclick="openMealPlanByIndex(${idx})">
+            View Plan
+          </button>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function openMealPlanByIndex(idx) {
+  const meal = currentMealsSnapshot[idx];
+  if (meal) {
+    openMealPlanModal(meal);
+  }
+}
+
+function openMealPlanModal(meal) {
+  const modal = document.getElementById('viewPlanModal');
+  if (!modal || !meal) return;
+
+  const imgEl = document.getElementById('planModalImg');
+  const goalEl = document.getElementById('planModalGoal');
+  const titleEl = document.getElementById('planModalTitle');
+  const kcalEl = document.getElementById('planModalKcal');
+  const descEl = document.getElementById('planModalDesc');
+  const extraEl = document.getElementById('planModalExtra');
+  const useBtn = document.getElementById('planModalUseBtn');
+
+  imgEl.src = meal.image || FALLBACK_MEAL_IMG;
+  imgEl.onerror = function() { this.src = FALLBACK_MEAL_IMG; };
+  imgEl.alt = meal.title || 'Meal Plan';
+
+  goalEl.textContent = meal.goal || 'General Wellness';
+  titleEl.textContent = meal.title || 'Meal Plan';
+  kcalEl.textContent = `🔥 ${Number(meal.calories || 350).toLocaleString()} kcal/day`;
+  descEl.textContent = meal.description || 'Nutrition plan tailored for your daily goals.';
+
+  if (meal.extra_details && String(meal.extra_details).trim() !== '') {
+    extraEl.style.display = 'block';
+    extraEl.textContent = meal.extra_details;
+  } else {
+    extraEl.style.display = 'none';
+    extraEl.textContent = '';
+  }
+
+  useBtn.href = meal.id
+    ? `generate_weekly.php?plan_id=${encodeURIComponent(meal.id)}`
+    : 'generate_weekly.php';
+
+  modal.classList.add('active');
+}
+
+function closeMealPlanModal() {
+  const modal = document.getElementById('viewPlanModal');
+  if (modal) modal.classList.remove('active');
+}
+
+async function syncLatestMealPlans() {
+  try {
+    const res = await fetch('dashboard.php?action=latest_meals', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.ok || !Array.isArray(data.meals)) return;
+
+    const newSignature = JSON.stringify(data.meals);
+    const oldSignature = JSON.stringify(currentMealsSnapshot);
+    if (newSignature !== oldSignature) {
+      currentMealsSnapshot = data.meals;
+      currentTopMealId = data.top_id || 0;
+      renderMealPlansGrid(data.meals);
+    }
+  } catch (e) {
+    // Silent retry on next poll interval
+  }
+}
 
 window.addEventListener('DOMContentLoaded', () => {
+  // Poll every 6 seconds and whenever user returns to the tab
+  setInterval(syncLatestMealPlans, 6000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncLatestMealPlans();
+  });
+
+  const planModal = document.getElementById('viewPlanModal');
+  if (planModal) {
+    planModal.addEventListener('click', function(e) {
+      if (e.target === this) closeMealPlanModal();
+    });
+  }
+
   try {
     mascotRive = new rive.Rive({
       src: "../assets/rive/uploads/kabi.riv",
@@ -581,22 +1093,21 @@ window.addEventListener('DOMContentLoaded', () => {
               mascotInputs[input.name] = input;
             });
             
-            // INTRO EXERCISE SEQUENCE MAY 3-4 SECONDS IDLE INTERVAL SA PAGITAN NG MGA AKSYON
             const fullExerciseSequence = [
-              { pose: 1, delay: 0 },      // 0s: Wave
-              { pose: 0, delay: 4000 },   // 4s: Idle rest (3-4s pause)
-              { pose: 2, delay: 8000 },   // 8s: Flex pose
-              { pose: 0, delay: 12000 },  // 12s: Idle rest (3-4s pause)
-              { pose: 4, delay: 16000 },  // 16s: Jumping Jacks
-              { pose: 0, delay: 20000 },  // 20s: Idle rest (3-4s pause)
-              { pose: 7, delay: 24000 },  // 24s: Celebrate
-              { pose: 0, delay: 28000 },  // 28s: Idle rest (3-4s pause)
-              { pose: 25, delay: 32000 }, // 32s: Heart
-              { pose: 0, delay: 36000 },  // 36s: Idle rest (3-4s pause)
-              { pose: 27, delay: 40000 }, // 40s: Fist Pump
-              { pose: 0, delay: 44000 },  // 44s: Idle rest (3-4s pause)
-              { pose: 19, delay: 48000 }, // 48s: Cool down / Thinking
-              { pose: 0, delay: 52000 }   // 52s: Final Idle (Hinto na, walang loop)
+              { pose: 1, delay: 0 },
+              { pose: 0, delay: 4000 },
+              { pose: 2, delay: 8000 },
+              { pose: 0, delay: 12000 },
+              { pose: 4, delay: 16000 },
+              { pose: 0, delay: 20000 },
+              { pose: 7, delay: 24000 },
+              { pose: 0, delay: 28000 },
+              { pose: 25, delay: 32000 },
+              { pose: 0, delay: 36000 },
+              { pose: 27, delay: 40000 },
+              { pose: 0, delay: 44000 },
+              { pose: 19, delay: 48000 },
+              { pose: 0, delay: 52000 }
             ];
 
             fullExerciseSequence.forEach(step => {
@@ -604,7 +1115,7 @@ window.addEventListener('DOMContentLoaded', () => {
                 if (mascotInputs['pose']) {
                   mascotInputs['pose'].value = step.pose;
                   if (step.pose !== 0 && mascotInputs['mood']) {
-                    mascotInputs['mood'].value = 1; // happy
+                    mascotInputs['mood'].value = 1;
                   }
                 }
               }, step.delay);
@@ -619,7 +1130,6 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     });
 
-    // EYES FOLLOW CURSOR (DIRECT RIVE POINTER EVENTS BINDING)
     const canvasEl = document.getElementById("mascotCanvas");
     
     canvasEl.addEventListener('pointermove', (e) => {
@@ -640,7 +1150,6 @@ window.addEventListener('DOMContentLoaded', () => {
       }
     });
 
-    // INTERACTIVE CLICK / POKE REACTION
     const wrapper = document.getElementById("mascotWrapper");
     wrapper.addEventListener('click', () => {
       console.log("Mascot clicked!");
@@ -664,6 +1173,13 @@ window.addEventListener('DOMContentLoaded', () => {
 
   } catch (err) {
     console.error("Rive Initialization Exception:", err);
+  }
+});
+
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') {
+    closeMealPlanModal();
+    closeLogoutModal();
   }
 });
 
@@ -722,3 +1238,10 @@ document.getElementById('logoutModal').addEventListener('click', function(e) {
 </script>
 </body>
 </html>
+```[cite: 17, 18]
+
+<ElicitationsGroup message="Gusto mo pa bang i-customize ang Latest Meal Plans o View Plan modal?">
+  <Elicitation label="Itugma sa eksaktong table/columns" query="I-adjust ang fetchLatestMealPlans sa dashboard.php para tumugma sa eksaktong meal table at column names ko."/>
+  <Elicitation label="May filter ayon sa goal" query="Magdagdag ng goal filter buttons (Weight Loss, Muscle Gain, etc.) sa Latest Meal Plans ng dashboard.php."/>
+  <Elicitation label="I-save ang napiling plan" query="Kapag pinindot ang Use in Weekly Plan sa modal, i-save agad ang napiling meal plan para sa user."/>
+</ElicitationsGroup>

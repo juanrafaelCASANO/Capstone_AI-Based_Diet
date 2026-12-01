@@ -47,6 +47,39 @@ function sendTextBeeSMS($phoneNumber, $message) {
     return $response;
 }
 
+// ======================================================
+// SUPABASE STORAGE UPLOAD HELPER FUNCTION
+// ======================================================
+function uploadToSupabaseStorage($fileTmpPath, $fileName, $bucketName) {
+    $projectRef = "mbsjtesmrowfilvxcaqb";
+    $supabaseKey = getenv('SUPABASE_KEY') ?: ($_ENV['SUPABASE_KEY'] ?? (defined('SUPABASE_KEY') ? SUPABASE_KEY : ''));
+    if (empty($supabaseKey) || $supabaseKey === 'YOUR_SUPABASE_SERVICE_ROLE_KEY') {
+        return false;
+    }
+
+    $fileData = file_get_contents($fileTmpPath);
+    $url = "https://$projectRef.supabase.co/storage/v1/object/$bucketName/$fileName";
+
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'POST');
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $fileData);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Authorization: Bearer ' . $supabaseKey,
+        'Content-Type: application/octet-stream',
+        'x-upsert: true'
+    ]);
+
+    curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($httpCode >= 200 && $httpCode < 300) {
+        return "https://$projectRef.supabase.co/storage/v1/object/public/$bucketName/$fileName";
+    }
+    return false;
+}
+
 function nutritionistHasColumn($conn, $columnName) {
     try {
         $stmt = $conn->prepare("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'nutritionist' AND column_name = ?");
@@ -58,145 +91,125 @@ function nutritionistHasColumn($conn, $columnName) {
 }
 
 // ======================================================
-// ACTIONS: ADD EXPERT (Full Registration Layout + Pin Map)
+// ACTIONS: ADD EXPERT (Synced with register_nutritionist.php)
 // ======================================================
 if (isset($_POST['add_expert'])) {
-    $first_name = trim($_POST['first_name'] ?? '');
-    $middle_name = trim($_POST['middle_name'] ?? '');
-    $last_name = trim($_POST['last_name'] ?? '');
-    $fullname = trim($_POST['fullname'] ?? '');
-
-    if ($fullname === '' && ($first_name !== '' || $last_name !== '')) {
-        $nameParts = array_filter([$first_name, $middle_name, $last_name], fn($p) => $p !== '');
-        $fullname = trim(implode(' ', $nameParts));
-    }
-
+    $firstname = trim($_POST['firstname'] ?? '');
+    $middlename = trim($_POST['middlename'] ?? '');
+    $lastname = trim($_POST['lastname'] ?? '');
+    $address = trim($_POST['address'] ?? '');
     $email = trim($_POST['email'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
-    $address = trim($_POST['address'] ?? '');
-    $location = trim($_POST['location'] ?? '');
     $password = $_POST['password'] ?? '';
     $confirm_password = $_POST['confirm_password'] ?? '';
     $nutritionist_type = trim($_POST['nutritionist_type'] ?? '');
     $experience = trim($_POST['experience'] ?? '');
+    $latitude = !empty($_POST['latitude']) ? floatval($_POST['latitude']) : 14.3498;
+    $longitude = !empty($_POST['longitude']) ? floatval($_POST['longitude']) : 121.0794;
 
-    $hasResumeFile = !empty($_FILES['resume_cv']['name']) && (int)($_FILES['resume_cv']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK;
-    $hasCertFiles = !empty($_FILES['certifications_files']['name'][0]);
-    $hasLegacyDocs = !empty($_FILES['document']['name'][0]);
-
-    if (empty($first_name) && empty($fullname)) $errors[] = "First name is required.";
-    if (empty($last_name) && empty($fullname)) $errors[] = "Last name is required.";
+    if (empty($firstname)) $errors[] = "First name is required.";
+    if (empty($lastname)) $errors[] = "Last name is required.";
+    if (empty($address)) $errors[] = "Address is required.";
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = "Valid email is required.";
     if (!preg_match('/^\d{11}$/', $phone)) $errors[] = "Phone number must be 11 digits.";
-    if (empty($address)) $errors[] = "Address is required.";
-    if (empty($location)) $errors[] = "Please pin a location on the map.";
-
-    $hasUpper = preg_match('/[A-Z]/', $password);
-    $hasLower = preg_match('/[a-z]/', $password);
-    $hasNumber = preg_match('/[0-9]/', $password);
-    $hasSpecial = preg_match('/[^A-Za-z0-9]/', $password);
-
-    if (strlen($password) < 8 || !$hasUpper || !$hasLower || !$hasNumber || !$hasSpecial) {
-        $errors[] = "Password must be at least 8 characters long and include an uppercase letter (A-Z), lowercase letter (a-z), number (0-9), and special symbol.";
-    }
-    if ($password !== $confirm_password) $errors[] = "Passwords do not match.";
-    if (!$hasResumeFile) $errors[] = "Resume / CV is required.";
-    if (!$hasCertFiles && !$hasLegacyDocs) $errors[] = "Certifications & Licenses files are required.";
     if (empty($nutritionist_type)) $errors[] = "Type of Nutritionist is required.";
     if (empty($experience)) $errors[] = "Professional experience is required.";
 
+    if (empty($password)) {
+        $errors[] = "Password is required.";
+    } elseif (strlen($password) < 8) {
+        $errors[] = "Password must be at least 8 characters long.";
+    } elseif (!preg_match('/[A-Z]/', $password)) {
+        $errors[] = "Password must contain at least one uppercase letter (A-Z).";
+    } elseif (!preg_match('/[a-z]/', $password)) {
+        $errors[] = "Password must contain at least one lowercase letter (a-z).";
+    } elseif (!preg_match('/[0-9]/', $password)) {
+        $errors[] = "Password must contain at least one number (0-9).";
+    } elseif (!preg_match('/[^a-zA-Z0-9]/', $password)) {
+        $errors[] = "Password must contain at least one special character (e.g. @, #, $, !).";
+    }
+
+    if ($password !== $confirm_password) $errors[] = "Passwords do not match.";
+    if (empty($_FILES['resume']['name'])) $errors[] = "Resume or CV file is required.";
+    if (empty($_FILES['certification_files']['name'][0])) $errors[] = "At least one certification document file is required.";
+
     if (empty($errors)) {
+        $bucketName = "nutritionist-files";
         $doc_dir = "../uploads/nutritionists/";
         $pic_dir = "../uploads/profile_pics/";
 
-        if (!is_dir($doc_dir)) mkdir($doc_dir, 0755, true);
-        if (!is_dir($pic_dir)) mkdir($pic_dir, 0755, true);
-
-        $pic_filename = "";
-        $pic_upload_ok = true;
-        if (!empty($_FILES['profile_pic']['name']) && (int)($_FILES['profile_pic']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
-            $pic_filename = time() . "_pic_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($_FILES["profile_pic"]["name"]));
-            if (!move_uploaded_file($_FILES["profile_pic"]["tmp_name"], $pic_dir . $pic_filename)) {
-                $pic_upload_ok = false;
-                $errors[] = "Profile photo upload failed. Check folder permissions.";
+        // Profile Picture Handling (Supabase Storage first, local fallback)
+        $pic_url = "default_avatar.png";
+        if (!empty($_FILES['profile_pic']['name']) && $_FILES['profile_pic']['error'] === UPLOAD_ERR_OK) {
+            $pic_filename = time() . "_pic_" . preg_replace("/[^a-zA-Z0-9.]/", "_", basename($_FILES["profile_pic"]["name"]));
+            $uploaded_url = uploadToSupabaseStorage($_FILES["profile_pic"]["tmp_name"], $pic_filename, $bucketName);
+            if ($uploaded_url) {
+                $pic_url = $uploaded_url;
+            } else {
+                if (!is_dir($pic_dir)) mkdir($pic_dir, 0755, true);
+                if (move_uploaded_file($_FILES["profile_pic"]["tmp_name"], $pic_dir . $pic_filename)) {
+                    $pic_url = $pic_filename;
+                }
             }
         }
 
         $uploaded_docs = [];
-        if ($pic_upload_ok) {
-            $resume_filename = time() . "_resume_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($_FILES["resume_cv"]["name"]));
-            if (move_uploaded_file($_FILES["resume_cv"]["tmp_name"], $doc_dir . $resume_filename)) {
-                $uploaded_docs[] = $resume_filename;
+        $resume_uploaded = false;
+
+        // Upload Resume / CV
+        if (!empty($_FILES['resume']['name']) && $_FILES['resume']['error'] === UPLOAD_ERR_OK) {
+            $resume_filename = time() . "_resume_" . preg_replace("/[^a-zA-Z0-9.]/", "_", basename($_FILES["resume"]["name"]));
+            $uploaded_url = uploadToSupabaseStorage($_FILES["resume"]["tmp_name"], $resume_filename, $bucketName);
+            if ($uploaded_url) {
+                $resume_uploaded = true;
+                $uploaded_docs[] = $uploaded_url;
             } else {
-                $errors[] = "Resume / CV upload failed. Check folder permissions.";
-            }
-
-            if (empty($errors) && $hasCertFiles) {
-                foreach ($_FILES['certifications_files']['name'] as $key => $name) {
-                    if (empty($name)) continue;
-                    if ((int)($_FILES['certifications_files']['error'][$key] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
-                        $cert_filename = time() . "_cert_" . $key . "_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($name));
-                        if (move_uploaded_file($_FILES["certifications_files"]["tmp_name"][$key], $doc_dir . $cert_filename)) {
-                            $uploaded_docs[] = $cert_filename;
-                        }
-                    }
+                if (!is_dir($doc_dir)) mkdir($doc_dir, 0755, true);
+                if (move_uploaded_file($_FILES["resume"]["tmp_name"], $doc_dir . $resume_filename)) {
+                    $resume_uploaded = true;
+                    $uploaded_docs[] = $resume_filename;
                 }
-            } elseif (empty($errors) && $hasLegacyDocs) {
-                foreach ($_FILES['document']['name'] as $key => $name) {
-                    if (empty($name)) continue;
-                    if ((int)($_FILES['document']['error'][$key] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
-                        $doc_filename = time() . "_" . $key . "_" . preg_replace("/[^a-zA-Z0-9._-]/", "_", basename($name));
-                        if (move_uploaded_file($_FILES["document"]["tmp_name"][$key], $doc_dir . $doc_filename)) {
-                            $uploaded_docs[] = $doc_filename;
-                        }
-                    }
-                }
-            }
-
-            if (empty($errors) && count($uploaded_docs) < 2) {
-                $errors[] = "Please upload both Resume / CV and at least one Certification / License file.";
             }
         }
 
-        if (empty($errors)) {
+        // Upload Certification Files
+        foreach ($_FILES['certification_files']['name'] as $key => $name) {
+            if ($_FILES['certification_files']['error'][$key] === UPLOAD_ERR_OK) {
+                $doc_filename = time() . "_cert_" . $key . "_" . preg_replace("/[^a-zA-Z0-9.]/", "_", basename($name));
+                $uploaded_url = uploadToSupabaseStorage($_FILES["certification_files"]["tmp_name"][$key], $doc_filename, $bucketName);
+                if ($uploaded_url) {
+                    $uploaded_docs[] = $uploaded_url;
+                } else {
+                    if (!is_dir($doc_dir)) mkdir($doc_dir, 0755, true);
+                    if (move_uploaded_file($_FILES["certification_files"]["tmp_name"][$key], $doc_dir . $doc_filename)) {
+                        $uploaded_docs[] = $doc_filename;
+                    }
+                }
+            }
+        }
+
+        if ($resume_uploaded && count($uploaded_docs) > 1) {
             $hashed_password = password_hash($password, PASSWORD_DEFAULT);
             $documents_json = json_encode($uploaded_docs);
-            $certification_value = "Type: " . $nutritionist_type;
+            $fullname = trim($firstname . ' ' . (!empty($middlename) ? $middlename . ' ' : '') . $lastname);
+            $cert_data = "Type: " . $nutritionist_type;
 
-            $columns = ['fullname', 'profile_pic', 'email', 'phone', 'password', 'certification', 'experience', 'document', 'status'];
-            $values  = [$fullname, $pic_filename, $email, $phone, $hashed_password, $certification_value, $experience, $documents_json, 'active'];
-
-            if (nutritionistHasColumn($conn, 'first_name')) {
-                $columns[] = 'first_name';
-                $values[]  = $first_name;
-            }
-            if (nutritionistHasColumn($conn, 'middle_name')) {
-                $columns[] = 'middle_name';
-                $values[]  = $middle_name;
-            }
-            if (nutritionistHasColumn($conn, 'last_name')) {
-                $columns[] = 'last_name';
-                $values[]  = $last_name;
-            }
-            if (nutritionistHasColumn($conn, 'address')) {
-                $columns[] = 'address';
-                $values[]  = $address;
-            }
-            if (nutritionistHasColumn($conn, 'location')) {
-                $columns[] = 'location';
-                $values[]  = $location;
+            if (nutritionistHasColumn($conn, 'latitude') && nutritionistHasColumn($conn, 'longitude')) {
+                $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, password, address, latitude, longitude, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
+                $ok = $stmt->execute([$fullname, $pic_url, $email, $phone, $hashed_password, $address, $latitude, $longitude, $cert_data, $experience, $documents_json]);
+            } else {
+                $stmt = $conn->prepare("INSERT INTO nutritionist (fullname, profile_pic, email, phone, password, address, certification, experience, document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')");
+                $ok = $stmt->execute([$fullname, $pic_url, $email, $phone, $hashed_password, $address, $cert_data, $experience, $documents_json]);
             }
 
-            $placeholders = implode(', ', array_fill(0, count($columns), '?'));
-            $colSql = implode(', ', $columns);
-            $stmt = $conn->prepare("INSERT INTO nutritionist ({$colSql}) VALUES ({$placeholders})");
-
-            if ($stmt->execute($values)) {
+            if ($ok) {
                 header("Location: manage_account.php?msg=success");
                 exit();
             } else {
                 $errors[] = "Database Error occurred.";
             }
+        } else {
+            $errors[] = "File upload failed. Please check Supabase Storage or local uploads folder permissions.";
         }
     }
 }
@@ -342,6 +355,7 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
 
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.3/dist/leaflet.css" />
 
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -459,12 +473,12 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
             border-bottom: 1px solid #e2e8f0;
         }
         .section-heading::before {
-            content: ""; width: 8px; height: 8px; border-radius: 50%; background: #16a34a;
+            content: ""; width: 8px; height: 8px; border-radius: 50%; background: #16a36a;
         }
         .section-heading.first { margin-top: 4px; }
 
         .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-        .form-group { display: flex; flex-direction: column; margin-bottom: 4px; }
+        .form-group { display: flex; flex-direction: column; margin-bottom: 4px; position: relative; }
         .form-group.full-width { grid-column: span 2; }
         .label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
         .form-group label { font-size: 12.5px; font-weight: 700; color: #1e293b; }
@@ -495,9 +509,36 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
         }
         .pin-map-btn:hover { background: #a7f3d0; }
 
+        #address-suggestions {
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+            background: #ffffff;
+            border: 2px solid #10b981;
+            border-top: none;
+            border-bottom-left-radius: 10px;
+            border-bottom-right-radius: 10px;
+            box-shadow: 0 15px 30px rgba(0,0,0,0.15);
+            max-height: 200px;
+            overflow-y: auto;
+            z-index: 9999;
+            display: none;
+            margin-top: 2px;
+        }
+        .suggestion-item {
+            padding: 10px 14px;
+            font-size: 13px;
+            color: #1e293b;
+            cursor: pointer;
+            border-bottom: 1px solid #f1f5f9;
+        }
+        .suggestion-item:last-child { border-bottom: none; }
+        .suggestion-item:hover { background: #ecfdf5; color: #065f46; font-weight: 600; }
+
         .file-drop-box {
             display: flex; align-items: center; gap: 12px;
-            padding: 10px 12px; border: 1px solid #dbe5e0; border-radius: 10px;
+            padding: 10px 12px; border: 1px dashed #cbd5e1; border-radius: 10px;
             background: #f2f8f5; font-size: 12.5px; color: #64748b;
         }
         .file-drop-box input[type="file"] { font-size: 12px; color: #475569; max-width: 100%; cursor: pointer; }
@@ -509,10 +550,6 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
         .pw-meter-wrap { margin-top: 6px; }
         .pw-bars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; height: 4px; }
         .pw-bar { background: #e2e8f0; border-radius: 99px; transition: .2s; }
-        .pw-bar.weak { background: #ef4444; }
-        .pw-bar.fair { background: #f59e0b; }
-        .pw-bar.good { background: #3b82f6; }
-        .pw-bar.strong { background: #10b981; }
         .pw-meta { display: flex; justify-content: flex-end; font-size: 11px; color: #64748b; font-weight: 600; margin-top: 4px; }
         .pw-helper { font-size: 11.5px; color: #64748b; line-height: 1.45; margin-top: 2px; }
 
@@ -709,7 +746,7 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
                                     $experience_desc = $row['experience'] ?? '';
 
                                     $imageSrc = '';
-                                    if ($profile_pic !== '') {
+                                    if ($profile_pic !== '' && $profile_pic !== 'default_avatar.png') {
                                         if (strpos($profile_pic, 'http') === 0 || strpos($profile_pic, '/') === 0) {
                                             $imageSrc = $profile_pic;
                                         } else {
@@ -830,51 +867,53 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
             <div class="form-grid">
                 <div class="form-group">
                     <div class="label-row">
-                        <label for="first_name">First Name<span class="req-star">*</span></label>
+                        <label for="firstname">First Name<span class="req-star">*</span></label>
                     </div>
-                    <input type="text" id="first_name" name="first_name" placeholder="e.g. Jane" required>
+                    <input type="text" id="firstname" name="firstname" placeholder="e.g. Jane" value="<?= htmlspecialchars($_POST['firstname'] ?? '') ?>" required>
                 </div>
 
                 <div class="form-group">
                     <div class="label-row">
-                        <label for="middle_name">Middle Name</label>
+                        <label for="middlename">Middle Name</label>
                         <span class="opt-tag">(Optional)</span>
                     </div>
-                    <input type="text" id="middle_name" name="middle_name" placeholder="Enter middle name">
+                    <input type="text" id="middlename" name="middlename" placeholder="Enter middle name" value="<?= htmlspecialchars($_POST['middlename'] ?? '') ?>">
                 </div>
 
                 <div class="form-group">
                     <div class="label-row">
-                        <label for="last_name">Last Name<span class="req-star">*</span></label>
+                        <label for="lastname">Last Name<span class="req-star">*</span></label>
                     </div>
-                    <input type="text" id="last_name" name="last_name" placeholder="e.g. Doe" required>
+                    <input type="text" id="lastname" name="lastname" placeholder="e.g. Doe" value="<?= htmlspecialchars($_POST['lastname'] ?? '') ?>" required>
                 </div>
 
                 <div class="form-group">
                     <div class="label-row">
-                        <label for="expertAddressInput">Address<span class="req-star">*</span></label>
+                        <label for="address">Address<span class="req-star">*</span></label>
                     </div>
                     <div class="address-pin-row">
-                        <input type="text" id="expertAddressInput" name="address" placeholder="e.g. Biñan, Laguna" required>
+                        <input type="text" id="address" name="address" placeholder="e.g. Biñan, Laguna" autocomplete="off" value="<?= htmlspecialchars($_POST['address'] ?? '') ?>" required>
                         <button type="button" class="pin-map-btn" onclick="openPinMapModal()">
-                            <i class="fa-solid fa-map-pin"></i> Pin Map
+                            <i class="fa-solid fa-map-location-dot"></i> Pin Map
                         </button>
                     </div>
-                    <input type="hidden" id="expertLocationInput" name="location" required>
+                    <div id="address-suggestions"></div>
+                    <input type="hidden" id="latitude" name="latitude" value="<?= htmlspecialchars($_POST['latitude'] ?? '14.3498') ?>">
+                    <input type="hidden" id="longitude" name="longitude" value="<?= htmlspecialchars($_POST['longitude'] ?? '121.0794') ?>">
                 </div>
 
                 <div class="form-group">
                     <div class="label-row">
                         <label for="expert_email">Email Address<span class="req-star">*</span></label>
                     </div>
-                    <input type="email" id="expert_email" name="email" placeholder="name@example.com" required>
+                    <input type="email" id="expert_email" name="email" placeholder="name@example.com" value="<?= htmlspecialchars($_POST['email'] ?? '') ?>" required>
                 </div>
 
                 <div class="form-group">
                     <div class="label-row">
                         <label for="expert_phone">Phone Number (11 digits)<span class="req-star">*</span></label>
                     </div>
-                    <input type="text" id="expert_phone" name="phone" placeholder="09123456789" maxlength="11" required>
+                    <input type="text" id="expert_phone" name="phone" placeholder="09123456789" maxlength="11" value="<?= htmlspecialchars($_POST['phone'] ?? '') ?>" oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 11);" required>
                 </div>
 
                 <div class="form-group">
@@ -928,19 +967,19 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
 
                 <div class="form-group">
                     <div class="label-row">
-                        <label for="resume_cv">Resume / CV<span class="req-star">*</span></label>
+                        <label for="resume">Resume / CV<span class="req-star">*</span></label>
                     </div>
                     <div class="file-drop-box">
-                        <input type="file" id="resume_cv" name="resume_cv" accept=".pdf,.doc,.docx,image/*" required>
+                        <input type="file" id="resume" name="resume" accept="image/*,.pdf,.doc,.docx" required>
                     </div>
                 </div>
 
                 <div class="form-group">
                     <div class="label-row">
-                        <label for="certifications_files">Certifications & Licenses<span class="req-star">*</span></label>
+                        <label for="certification_files">Certifications & Licenses<span class="req-star">*</span></label>
                     </div>
                     <div class="file-drop-box">
-                        <input type="file" id="certifications_files" name="certifications_files[]" accept="image/*,.pdf,.doc,.docx" multiple required>
+                        <input type="file" id="certification_files" name="certification_files[]" accept="image/*,.pdf" multiple required>
                     </div>
                 </div>
 
@@ -949,13 +988,14 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
                         <label for="nutritionist_type">Type of Nutritionist<span class="req-star">*</span></label>
                     </div>
                     <select id="nutritionist_type" name="nutritionist_type" required>
-                        <option value="" disabled selected>Select Type of Nutritionist</option>
-                        <option value="Clinical Nutritionist">Clinical Nutritionist</option>
-                        <option value="Sports Nutritionist">Sports Nutritionist</option>
-                        <option value="Pediatric Nutritionist">Pediatric Nutritionist</option>
-                        <option value="Holistic Nutritionist">Holistic Nutritionist</option>
-                        <option value="Public Health Nutritionist">Public Health Nutritionist</option>
-                        <option value="General Dietitian">General Dietitian</option>
+                        <option value="" disabled <?= empty($_POST['nutritionist_type']) ? 'selected' : '' ?>>Select Type of Nutritionist</option>
+                        <option value="Registered Nutritionist-Dietitian (RND)" <?= (($_POST['nutritionist_type'] ?? '') === 'Registered Nutritionist-Dietitian (RND)') ? 'selected' : '' ?>>Registered Nutritionist-Dietitian (RND)</option>
+                        <option value="Clinical Nutritionist" <?= (($_POST['nutritionist_type'] ?? '') === 'Clinical Nutritionist') ? 'selected' : '' ?>>Clinical Nutritionist</option>
+                        <option value="Sports Nutritionist" <?= (($_POST['nutritionist_type'] ?? '') === 'Sports Nutritionist') ? 'selected' : '' ?>>Sports Nutritionist</option>
+                        <option value="Pediatric Nutritionist" <?= (($_POST['nutritionist_type'] ?? '') === 'Pediatric Nutritionist') ? 'selected' : '' ?>>Pediatric Nutritionist</option>
+                        <option value="Holistic Nutritionist" <?= (($_POST['nutritionist_type'] ?? '') === 'Holistic Nutritionist') ? 'selected' : '' ?>>Holistic Nutritionist</option>
+                        <option value="Public Health Nutritionist" <?= (($_POST['nutritionist_type'] ?? '') === 'Public Health Nutritionist') ? 'selected' : '' ?>>Public Health Nutritionist</option>
+                        <option value="General Dietitian" <?= (($_POST['nutritionist_type'] ?? '') === 'General Dietitian') ? 'selected' : '' ?>>General Dietitian</option>
                     </select>
                 </div>
 
@@ -963,7 +1003,7 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
                     <div class="label-row">
                         <label for="professional_experience">Professional Experience<span class="req-star">*</span></label>
                     </div>
-                    <textarea id="professional_experience" name="experience" placeholder="Describe your relevant work history and areas of expertise..." required></textarea>
+                    <textarea id="professional_experience" name="experience" placeholder="Describe your relevant work history and areas of expertise..." required><?= htmlspecialchars($_POST['experience'] ?? '') ?></textarea>
                 </div>
 
                 <div class="form-group full-width">
@@ -978,24 +1018,21 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
 <div class="modal" id="pinMapModal" style="z-index: 1060;">
     <div class="modal-box" style="max-width: 680px;">
         <div class="modal-header">
-            <h3>Pin Expert Location on Map</h3>
+            <h3>Pin Expert Exact Location</h3>
             <button type="button" class="close-modal" onclick="closePinMapModal()"><i class="fa-solid fa-xmark"></i></button>
         </div>
-        <p style="font-size: 13px; color: #64748b; margin-bottom: 12px;">
-            I-click o i-drag ang pin sa mapa para makuha ang address at coordinates.
-        </p>
-        <div id="expertMapCanvas" style="width: 100%; height: 320px; border-radius: 12px; border: 1px solid #cbd5e1; background: #f1f5f9; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 13px; margin-bottom: 14px;">
-            Loading map...
-        </div>
-        <div style="display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; margin-bottom: 14px;">
-            <input type="text" id="mapSelectedAddress" placeholder="Address will appear here..." style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px;">
-            <button type="button" onclick="useCurrentGpsLocation()" style="height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; color: #1e293b; font-weight: 600; font-size: 12.5px; cursor: pointer;">
-                <i class="fa-solid fa-location-crosshairs"></i> My GPS
+        <div id="expertMapCanvas" style="width: 100%; height: 340px; border-radius: 14px; border: 1px solid #cbd5e1;"></div>
+        <div style="margin-top: 15px; background: #f0f6f2; border: 1px solid #dbe5e0; border-radius: 14px; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; color: #071a12;">
+                <i class="fa-solid fa-location-dot" style="color: #16a36a; font-size: 16px; margin-top: 2px;"></i>
+                <div>
+                    <strong style="font-size: 12px; color: #65736d; display: block; margin-bottom: 2px;">Selected Address:</strong>
+                    <span id="modal-address-text">Click anywhere on the map to place a pin.</span>
+                </div>
+            </div>
+            <button type="button" id="btnChooseAddress" class="submit-btn" onclick="confirmPinnedLocation()" style="margin-top: 0; opacity: 0.6; pointer-events: none;">
+                <i class="fa-solid fa-check"></i> Choose Address
             </button>
-        </div>
-        <div style="display: flex; justify-content: flex-end; gap: 10px;">
-            <button type="button" class="confirm-btn-cancel" onclick="closePinMapModal()" style="flex: 0 0 auto; padding: 0 18px;">Cancel</button>
-            <button type="button" class="submit-btn" onclick="confirmPinnedLocation()" style="width: auto; margin-top: 0; padding: 0 20px; height: 44px;">Use Pinned Location</button>
         </div>
     </div>
 </div>
@@ -1111,6 +1148,7 @@ $adminName = $_SESSION['fullname'] ?? $_SESSION['name'] ?? 'Administrator';
     </div>
 </div>
 
+<script src="https://unpkg.com/leaflet@1.9.3/dist/leaflet.js"></script>
 <script>
 const searchInput = document.getElementById('searchInput');
 const expFilter = document.getElementById('expFilter');
@@ -1177,189 +1215,203 @@ function togglePasswordVisibility(fieldId, iconElement) {
     }
 }
 
-function updatePasswordStrength(pw) {
+function updatePasswordStrength(password) {
+    let strength = 0;
     const bars = [
         document.getElementById('pwBar1'),
         document.getElementById('pwBar2'),
         document.getElementById('pwBar3'),
         document.getElementById('pwBar4')
     ];
-    const label = document.getElementById('pwStrengthLabel');
+    const textEl = document.getElementById('strengthLabel');
 
-    bars.forEach(b => { if (b) b.className = 'pw-bar'; });
-    if (!pw) {
-        if (label) label.textContent = 'Password strength';
+    if (password.length >= 8) strength++;
+    if (/[A-Z]/.test(password) && /[a-z]/.test(password)) strength++;
+    if (/[0-9]/.test(password)) strength++;
+    if (/[^a-zA-Z0-9]/.test(password)) strength++;
+
+    bars.forEach(bar => bar.style.backgroundColor = '#e2e8f0');
+
+    if (password.length === 0) {
+        textEl.textContent = 'Password strength';
+        textEl.style.color = '#64748b';
         return;
     }
 
-    let score = 0;
-    if (pw.length >= 8) score++;
-    if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
-    if (/[0-9]/.test(pw)) score++;
-    if (/[^A-Za-z0-9]/.test(pw)) score++;
+    let color = '#ef4444';
+    let text = 'Weak';
 
-    const cls = score <= 1 ? 'weak' : (score === 2 ? 'fair' : (score === 3 ? 'good' : 'strong'));
-    const txt = score <= 1 ? 'Weak' : (score === 2 ? 'Fair' : (score === 3 ? 'Good' : 'Strong'));
-
-    for (let i = 0; i < score; i++) {
-        if (bars[i]) bars[i].classList.add(cls);
+    if (strength === 2 || strength === 3) {
+        color = '#f59e0b';
+        text = 'Medium';
+    } else if (strength >= 4) {
+        color = '#10b981';
+        text = 'Strong';
     }
-    if (label) label.textContent = txt;
+
+    for (let i = 0; i < strength; i++) {
+        bars[i].style.backgroundColor = color;
+    }
+    textEl.textContent = text;
+    textEl.style.color = color;
 }
 
 /* ======================================================
-   PIN MAP MODAL LOGIC
+   ADDRESS AUTOCOMPLETE & PIN MAP MODAL (Synced with register_nutritionist.php)
 ====================================================== */
-let leafletLoaded = false;
-let expertMap = null;
-let expertMarker = null;
-let pinnedLatLng = { lat: 14.3419, lng: 121.0804 };
-const maptilerKey = <?= json_encode(getenv('MAPTILER_API_KEY') ?: ($_ENV['MAPTILER_API_KEY'] ?? (defined('MAPTILER_API_KEY') ? MAPTILER_API_KEY : ''))) ?>;
+let mapInstance = null;
+let markerInstance = null;
+let debounceTimer = null;
+let tempLat = null;
+let tempLng = null;
+let tempAddressText = "";
 
-function loadLeafletOnce() {
-    return new Promise((resolve) => {
-        if (window.L) {
-            leafletLoaded = true;
-            resolve(true);
+const addressInput = document.getElementById('address');
+const suggestionsBox = document.getElementById('address-suggestions');
+
+if (addressInput) {
+    addressInput.addEventListener('input', function() {
+        const query = this.value.trim();
+        clearTimeout(debounceTimer);
+
+        if (query.length < 3) {
+            suggestionsBox.style.display = 'none';
+            suggestionsBox.innerHTML = '';
             return;
         }
-        if (!document.getElementById('leafletCss')) {
-            const link = document.createElement('link');
-            link.id = 'leafletCss';
-            link.rel = 'stylesheet';
-            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-            document.head.appendChild(link);
-        }
-        if (leafletLoaded) {
-            const check = setInterval(() => {
-                if (window.L) { clearInterval(check); resolve(true); }
-            }, 100);
-            return;
-        }
-        leafletLoaded = true;
-        const script = document.createElement('script');
-        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-        script.onload = () => resolve(true);
-        script.onerror = () => resolve(false);
-        document.body.appendChild(script);
+
+        debounceTimer = setTimeout(() => {
+            fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&countrycodes=ph&limit=5`, {
+                headers: { 'Accept-Language': 'en' }
+            })
+            .then(response => response.json())
+            .then(data => {
+                suggestionsBox.innerHTML = '';
+                if (data && data.length > 0) {
+                    suggestionsBox.style.display = 'block';
+                    data.forEach(item => {
+                        const div = document.createElement('div');
+                        div.className = 'suggestion-item';
+                        div.textContent = item.display_name;
+                        div.addEventListener('click', function() {
+                            addressInput.value = item.display_name;
+                            document.getElementById('longitude').value = item.lon;
+                            document.getElementById('latitude').value = item.lat;
+                            suggestionsBox.style.display = 'none';
+                        });
+                        suggestionsBox.appendChild(div);
+                    });
+                } else {
+                    suggestionsBox.style.display = 'none';
+                }
+            })
+            .catch(() => {
+                suggestionsBox.style.display = 'none';
+            });
+        }, 300);
     });
 }
 
-async function reverseGeocodeCoords(lat, lng) {
-    const addrField = document.getElementById('mapSelectedAddress');
-    if (addrField && !addrField.value.trim()) {
-        addrField.value = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+document.addEventListener('click', function(e) {
+    if (addressInput && suggestionsBox && !addressInput.contains(e.target) && !suggestionsBox.contains(e.target)) {
+        suggestionsBox.style.display = 'none';
     }
-    try {
-        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data && data.display_name && addrField) {
-            addrField.value = data.display_name;
-        }
-    } catch (_) {}
-}
+});
 
-function setPinPosition(lat, lng, shouldGeocode = true) {
-    pinnedLatLng = { lat: Number(lat), lng: Number(lng) };
-    if (expertMap && expertMarker && window.L) {
-        expertMarker.setLatLng([pinnedLatLng.lat, pinnedLatLng.lng]);
-        expertMap.setView([pinnedLatLng.lat, pinnedLatLng.lng], Math.max(expertMap.getZoom(), 15));
-    }
-    if (shouldGeocode) {
-        reverseGeocodeCoords(pinnedLatLng.lat, pinnedLatLng.lng);
-    }
-}
-
-async function openPinMapModal() {
+function openPinMapModal() {
     const modal = document.getElementById('pinMapModal');
-    const addrInput = document.getElementById('expertAddressInput');
-    const locInput = document.getElementById('expertLocationInput');
-    const mapAddr = document.getElementById('mapSelectedAddress');
-
-    if (mapAddr) {
-        mapAddr.value = addrInput ? addrInput.value.trim() : '';
-    }
-
-    if (locInput && locInput.value.includes(',')) {
-        const parts = locInput.value.split(',');
-        const parsedLat = parseFloat(parts[0]);
-        const parsedLng = parseFloat(parts[1]);
-        if (!Number.isNaN(parsedLat) && !Number.isNaN(parsedLng)) {
-            pinnedLatLng = { lat: parsedLat, lng: parsedLng };
-        }
-    }
-
     modal.classList.add('active');
 
-    const ok = await loadLeafletOnce();
-    const container = document.getElementById('expertMapCanvas');
-    if (!ok || !window.L || !container) {
-        if (container) {
-            container.innerHTML = 'Map preview unavailable offline. Enter address or click My GPS.';
-        }
-        return;
-    }
-
-    if (!expertMap) {
-        container.innerHTML = '';
-        expertMap = L.map('expertMapCanvas').setView([pinnedLatLng.lat, pinnedLatLng.lng], 14);
-        const tileUrl = maptilerKey
-            ? `https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=${encodeURIComponent(maptilerKey)}`
-            : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-
-        L.tileLayer(tileUrl, {
-            maxZoom: 19,
-            attribution: maptilerKey ? '&copy; MapTiler &copy; OpenStreetMap' : '&copy; OpenStreetMap'
-        }).addTo(expertMap);
-
-        expertMarker = L.marker([pinnedLatLng.lat, pinnedLatLng.lng], { draggable: true }).addTo(expertMap);
-
-        expertMarker.on('dragend', function() {
-            const pos = expertMarker.getLatLng();
-            setPinPosition(pos.lat, pos.lng, true);
-        });
-
-        expertMap.on('click', function(e) {
-            setPinPosition(e.latlng.lat, e.latlng.lng, true);
-        });
-    } else {
-        setPinPosition(pinnedLatLng.lat, pinnedLatLng.lng, false);
-    }
-
     setTimeout(() => {
-        if (expertMap) expertMap.invalidateSize();
-    }, 150);
+        if (!mapInstance) {
+            const initLat = parseFloat(document.getElementById('latitude').value) || 14.3498;
+            const initLng = parseFloat(document.getElementById('longitude').value) || 121.0794;
+            mapInstance = L.map('expertMapCanvas').setView([initLat, initLng], 14);
+
+            L.tileLayer('https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=ZkO2ll8wJho8o1zc1Sug', {
+                maxZoom: 19,
+                attribution: '&copy; MapTiler &copy; OpenStreetMap contributors'
+            }).addTo(mapInstance);
+
+            mapInstance.on('click', function(e) {
+                setPinPosition(e.latlng.lat, e.latlng.lng);
+            });
+
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                        const userLat = position.coords.latitude;
+                        const userLng = position.coords.longitude;
+                        mapInstance.setView([userLat, userLng], 15);
+                        setPinPosition(userLat, userLng);
+                    },
+                    () => {},
+                    { timeout: 10000 }
+                );
+            }
+        }
+        mapInstance.invalidateSize();
+    }, 250);
 }
 
 function closePinMapModal() {
     document.getElementById('pinMapModal').classList.remove('active');
 }
 
-function useCurrentGpsLocation() {
-    if (!navigator.geolocation) {
-        alert('Geolocation is not supported by this browser.');
-        return;
+async function setPinPosition(lat, lng) {
+    tempLat = lat;
+    tempLng = lng;
+
+    const customIcon = L.divIcon({
+        className: 'custom-map-pin',
+        html: '<div style="background-color: #16a36a; width: 36px; height: 36px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(0,0,0,0.3); border: 2px solid white;"><i class="fa-solid fa-location-dot" style="transform: rotate(45deg); color: white; font-size: 16px;"></i></div>',
+        iconSize: [36, 36],
+        iconAnchor: [18, 36],
+        popupAnchor: [0, -36]
+    });
+
+    if (markerInstance) {
+        markerInstance.setLatLng([lat, lng]);
+    } else {
+        markerInstance = L.marker([lat, lng], { draggable: true, icon: customIcon }).addTo(mapInstance);
+        markerInstance.on('dragend', function() {
+            const pos = markerInstance.getLatLng();
+            setPinPosition(pos.lat, pos.lng);
+        });
     }
-    navigator.geolocation.getCurrentPosition(
-        (pos) => setPinPosition(pos.coords.latitude, pos.coords.longitude, true),
-        () => alert('Unable to get current GPS location. You can click directly on the map.')
-    );
+
+    mapInstance.panTo([lat, lng]);
+    document.getElementById('modal-address-text').textContent = "Fetching address...";
+
+    try {
+        const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`);
+        const data = await response.json();
+        if (data && data.display_name) {
+            tempAddressText = data.display_name;
+            document.getElementById('modal-address-text').textContent = tempAddressText;
+        } else {
+            tempAddressText = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+            document.getElementById('modal-address-text').textContent = tempAddressText;
+        }
+    } catch (e) {
+        tempAddressText = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+        document.getElementById('modal-address-text').textContent = tempAddressText;
+    }
+
+    const chooseBtn = document.getElementById('btnChooseAddress');
+    chooseBtn.style.opacity = '1';
+    chooseBtn.style.pointerEvents = 'auto';
 }
 
 function confirmPinnedLocation() {
-    const addrInput = document.getElementById('expertAddressInput');
-    const locInput = document.getElementById('expertLocationInput');
-    const mapAddr = document.getElementById('mapSelectedAddress');
-
-    const coordsStr = `${pinnedLatLng.lat.toFixed(6)}, ${pinnedLatLng.lng.toFixed(6)}`;
-    if (locInput) locInput.value = coordsStr;
-    if (addrInput && mapAddr && mapAddr.value.trim() !== '') {
-        addrInput.value = mapAddr.value.trim();
-    } else if (addrInput && !addrInput.value.trim()) {
-        addrInput.value = coordsStr;
+    if (tempLat !== null && tempLng !== null) {
+        document.getElementById('latitude').value = tempLat;
+        document.getElementById('longitude').value = tempLng;
+        if (tempAddressText) {
+            document.getElementById('address').value = tempAddressText;
+        }
+        closePinMapModal();
     }
-    closePinMapModal();
 }
 
 document.getElementById('pinMapModal').addEventListener('click', function(e) {

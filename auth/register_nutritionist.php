@@ -725,14 +725,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <div class="form-group">
                     <label for="nutritionist_type" class="align-label-perfect">Type of Nutritionist <span style="color: #d32f2f;">*</span></label>
                     <select id="nutritionist_type" name="nutritionist_type" class="form-control" required>
-                        <option value="">Select Type of Nutritionist</option>
-                        <option value="Clinical Nutritionist" <?php if($nutritionist_type == 'Clinical Nutritionist') echo 'selected'; ?>>Clinical Nutritionist</option>
-                        <option value="Sports Nutritionist" <?php if($nutritionist_type == 'Sports Nutritionist') echo 'selected'; ?>>Sports Nutritionist</option>
-                        <option value="Pediatric Nutritionist" <?php if($nutritionist_type == 'Pediatric Nutritionist') echo 'selected'; ?>>Pediatric Nutritionist</option>
-                        <option value="Holistic Nutritionist" <?php if($nutritionist_type == 'Holistic Nutritionist') echo 'selected'; ?>>Holistic Nutritionist</option>
-                        <option value="Public Health Nutritionist" <?php if($nutritionist_type == 'Public Health Nutritionist') echo 'selected'; ?>>Public Health Nutritionist</option>
-                        <option value="General Dietitian" <?php if($nutritionist_type == 'General Dietitian') echo 'selected'; ?>>General Dietitian</option>
-                    </select>
+    <option value="">Select Type of Nutritionist</option>
+    <option value="Registered Nutritionist-Dietitian (RND)" <?php if($nutritionist_type == 'Registered Nutritionist-Dietitian (RND)') echo 'selected'; ?>>Registered Nutritionist-Dietitian (RND)</option>
+    <option value="Clinical Nutritionist" <?php if($nutritionist_type == 'Clinical Nutritionist') echo 'selected'; ?>>Clinical Nutritionist</option>
+    <option value="Sports Nutritionist" <?php if($nutritionist_type == 'Sports Nutritionist') echo 'selected'; ?>>Sports Nutritionist</option>
+    <option value="Pediatric Nutritionist" <?php if($nutritionist_type == 'Pediatric Nutritionist') echo 'selected'; ?>>Pediatric Nutritionist</option>
+    <option value="Holistic Nutritionist" <?php if($nutritionist_type == 'Holistic Nutritionist') echo 'selected'; ?>>Holistic Nutritionist</option>
+    <option value="Public Health Nutritionist" <?php if($nutritionist_type == 'Public Health Nutritionist') echo 'selected'; ?>>Public Health Nutritionist</option>
+    <option value="General Dietitian" <?php if($nutritionist_type == 'General Dietitian') echo 'selected'; ?>>General Dietitian</option>
+</select>
                 </div>
 
                 <div class="form-group full-width">
