@@ -2,14 +2,13 @@
 session_start();
 require_once '../config.php';
 
-if(!isset($_SESSION['user_id'])){
+if (!isset($_SESSION['user_id'])) {
     header("Location: ../auth/login.php");
     exit;
 }
 
 $user_id = $_SESSION['user_id'];
 
-// Helper para malaman kung existing ang table sa kasalukuyang schema
 function dbTableExists($conn, $tableName) {
     try {
         $stmt = $conn->prepare("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = CURRENT_SCHEMA() AND table_name = ?");
@@ -20,7 +19,6 @@ function dbTableExists($conn, $tableName) {
     }
 }
 
-// Helper para malaman ang existing columns ng isang table
 function dbTableColumns($conn, $tableName) {
     try {
         $stmt = $conn->prepare("SELECT column_name FROM information_schema.columns WHERE table_schema = CURRENT_SCHEMA() AND table_name = ?");
@@ -57,7 +55,240 @@ function normalizeMealImageUrl($rawImg) {
     return '../uploads/meals/' . $img;
 }
 
-// Fetch latest meal plans added by admin or nutritionist
+function estimateCarbsAndFats($calories, $goal, $title = '', $description = '') {
+    $kcal = max(50, (int)$calories);
+    $text = strtolower($goal . ' ' . $title . ' ' . $description);
+
+    $carbRatio = 0.45;
+    $fatRatio = 0.30;
+
+    if (strpos($text, 'keto') !== false || strpos($text, 'low carb') !== false || strpos($text, 'low-carb') !== false) {
+        $carbRatio = 0.08;
+        $fatRatio = 0.68;
+    } elseif (strpos($text, 'muscle') !== false || strpos($text, 'high protein') !== false) {
+        $carbRatio = 0.40;
+        $fatRatio = 0.25;
+    } elseif (strpos($text, 'weight loss') !== false || strpos($text, 'fat loss') !== false) {
+        $carbRatio = 0.35;
+        $fatRatio = 0.28;
+    }
+
+    return [
+        'carbs' => max(1, (int)round(($kcal * $carbRatio) / 4)),
+        'fats' => max(1, (int)round(($kcal * $fatRatio) / 9))
+    ];
+}
+
+function buildMealCacheKey($mealId, $title, $goal) {
+    $normTitle = strtolower(preg_replace('/\s+/', ' ', trim($title)));
+    $normGoal = strtolower(preg_replace('/\s+/', ' ', trim($goal)));
+    if ((int)$mealId > 0) {
+        return 'plan_' . (int)$mealId . '_' . md5($normTitle . '|' . $normGoal);
+    }
+    return 'meal_' . md5($normTitle . '|' . $normGoal);
+}
+
+function getSharedInstructionCacheFile() {
+    $dir = __DIR__ . '/../cache';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    return $dir . '/meal_instructions_cache.json';
+}
+
+function readSharedInstructionCache($cacheKey) {
+    $file = getSharedInstructionCacheFile();
+    if (!file_exists($file)) {
+        return null;
+    }
+    $fp = @fopen($file, 'r');
+    if (!$fp) {
+        return null;
+    }
+    @flock($fp, LOCK_SH);
+    $raw = stream_get_contents($fp);
+    @flock($fp, LOCK_UN);
+    @fclose($fp);
+
+    $data = json_decode((string)$raw, true);
+    if (is_array($data) && !empty($data[$cacheKey]['instructions'])) {
+        return (string)$data[$cacheKey]['instructions'];
+    }
+    return null;
+}
+
+function writeSharedInstructionCache($cacheKey, $instructions) {
+    if (trim((string)$instructions) === '') {
+        return;
+    }
+    $file = getSharedInstructionCacheFile();
+    $fp = @fopen($file, 'c+');
+    if (!$fp) {
+        return;
+    }
+    if (@flock($fp, LOCK_EX)) {
+        rewind($fp);
+        $raw = stream_get_contents($fp);
+        $data = json_decode((string)$raw, true);
+        if (!is_array($data)) {
+            $data = [];
+        }
+        $data[$cacheKey] = [
+            'instructions' => (string)$instructions,
+            'updated_at' => date('c')
+        ];
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        fflush($fp);
+        @flock($fp, LOCK_UN);
+    }
+    @fclose($fp);
+}
+
+function saveInstructionsToMealTable($conn, $mealId, $instructions) {
+    if ((int)$mealId <= 0 || trim((string)$instructions) === '') {
+        return;
+    }
+    $candidateTables = ['meal_plans', 'meals', 'diet_plans'];
+    foreach ($candidateTables as $tbl) {
+        if (!dbTableExists($conn, $tbl)) {
+            continue;
+        }
+        $cols = dbTableColumns($conn, $tbl);
+        $instCol = pickFirstCol($cols, ['instructions', 'cooking_instructions', 'recipe_steps', 'preparation'], null);
+        $idCol = pickFirstCol($cols, ['id', 'meal_id', 'plan_id'], null);
+        if ($instCol && $idCol) {
+            try {
+                $stmt = $conn->prepare("UPDATE \"{$tbl}\" SET \"{$instCol}\" = ? WHERE \"{$idCol}\" = ?");
+                $stmt->execute([$instructions, (int)$mealId]);
+                return;
+            } catch (Exception $e) {
+                // Ignore if column is read-only or not applicable
+            }
+        }
+    }
+}
+
+function buildFallbackCookingInstructions($title, $goal, $description) {
+    $cleanTitle = trim($title) !== '' ? trim($title) : 'Meal Plan';
+    $cleanGoal = trim($goal) !== '' ? trim($goal) : 'Balanced Nutrition';
+    $steps = [
+        "1. Ihanda at hugasan nang maigi ang lahat ng sangkap para sa {$cleanTitle} ({$cleanGoal}) bago magsimula.",
+        "2. Hiwain nang pantay-pantay ang mga sangkap upang maging pantay rin ang pagkaluto.",
+        "3. Painitin ang kawali o baking dish sa katamtamang apoy at lagyan ng kaunting mantika o cooking spray.",
+        "4. Lutuin muna ang pangunahing sangkap hanggang bahagyang pumula o lumambot, saka isunod ang natitirang sangkap.",
+        "5. Timplahan nang katamtaman at iwasan ang labis na pampalasa upang mapanatili ang tamang macros, pagkatapos ay ihain nang mainit."
+    ];
+    if (trim($description) !== '') {
+        $steps[0] = "1. Ihanda ang mga sangkap para sa {$cleanTitle} ({$description}).";
+    }
+    return implode("\n", $steps);
+}
+
+function generateCookingInstructionsWithAI($title, $goal, $calories, $carbs, $fats, $description) {
+    $apiKey = getenv('OPENAI_API_KEY') ?: ($_ENV['OPENAI_API_KEY'] ?? (defined('OPENAI_API_KEY') ? OPENAI_API_KEY : ''));
+    if (empty($apiKey) || !function_exists('curl_init')) {
+        return buildFallbackCookingInstructions($title, $goal, $description);
+    }
+
+    $prompt = "Gumawa ng malinaw at madaling sundan na step-by-step cooking instructions (4 hanggang 6 hakbang, naka-numbered list) sa Tagalog/Filipino para sa meal plan na ito:\n"
+        . "Meal Name: {$title}\n"
+        . "Goal/Category: {$goal}\n"
+        . "Calories: {$calories} kcal/day\n"
+        . "Carbs: {$carbs}g | Fats: {$fats}g\n"
+        . "Description: {$description}";
+
+    $payload = [
+        'model' => 'gpt-4o-mini',
+        'temperature' => 0.3,
+        'max_tokens' => 350,
+        'messages' => [
+            ['role' => 'system', 'content' => 'Ikaw ay isang culinary at nutrition assistant. Magbigay ng malinaw na cooking instructions nang walang extra intro o outro.'],
+            ['role' => 'user', 'content' => $prompt]
+        ]
+    ];
+
+    $ch = curl_init('https://api.openai.com/v1/chat/completions');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 12);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . $apiKey
+    ]);
+
+    $response = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($httpCode >= 200 && $httpCode < 300 && $response) {
+        $json = json_decode($response, true);
+        $content = trim((string)($json['choices'][0]['message']['content'] ?? ''));
+        if ($content !== '') {
+            return $content;
+        }
+    }
+
+    return buildFallbackCookingInstructions($title, $goal, $description);
+}
+
+// Shared endpoint: Kung may nauna nang nag-generate (hal. User 1), parehong instruction ang ibibigay sa User 2
+if (isset($_GET['action']) && $_GET['action'] === 'ai_instructions') {
+    header('Content-Type: application/json');
+    $mealId = (int)($_POST['meal_id'] ?? $_GET['meal_id'] ?? 0);
+    $title = trim((string)($_POST['title'] ?? $_GET['title'] ?? 'Meal Plan'));
+    $goal = trim((string)($_POST['goal'] ?? $_GET['goal'] ?? 'General Wellness'));
+    $calories = (int)($_POST['calories'] ?? $_GET['calories'] ?? 350);
+    $carbs = (int)($_POST['carbs'] ?? $_GET['carbs'] ?? 0);
+    $fats = (int)($_POST['fats'] ?? $_GET['fats'] ?? 0);
+    $description = trim((string)($_POST['description'] ?? $_GET['description'] ?? ''));
+    $existingInstructions = trim((string)($_POST['existing_instructions'] ?? ''));
+
+    if ($carbs <= 0 || $fats <= 0) {
+        $est = estimateCarbsAndFats($calories, $goal, $title, $description);
+        if ($carbs <= 0) $carbs = $est['carbs'];
+        if ($fats <= 0) $fats = $est['fats'];
+    }
+
+    $cacheKey = buildMealCacheKey($mealId, $title, $goal);
+
+    // 1. Kung may saved instruction na sa DB row, i-cache at ibalik agad nang hindi tumatawag sa AI
+    if ($existingInstructions !== '') {
+        writeSharedInstructionCache($cacheKey, $existingInstructions);
+        echo json_encode([
+            'ok' => true,
+            'cached' => true,
+            'instructions' => $existingInstructions
+        ]);
+        exit;
+    }
+
+    // 2. Kung may naka-save na sa shared cache mula sa ibang user, ibalik agad (zero extra AI cost)
+    $cachedInstructions = readSharedInstructionCache($cacheKey);
+    if ($cachedInstructions !== null && trim($cachedInstructions) !== '') {
+        echo json_encode([
+            'ok' => true,
+            'cached' => true,
+            'instructions' => $cachedInstructions
+        ]);
+        exit;
+    }
+
+    // 3. Unang beses pa lang na-request ang plan na ito: tumawag sa AI at i-save para sa lahat ng users
+    $generated = generateCookingInstructionsWithAI($title, $goal, $calories, $carbs, $fats, $description);
+    writeSharedInstructionCache($cacheKey, $generated);
+    saveInstructionsToMealTable($conn, $mealId, $generated);
+
+    echo json_encode([
+        'ok' => true,
+        'cached' => false,
+        'instructions' => $generated
+    ]);
+    exit;
+}
+
 function fetchLatestMealPlans($conn, $limit = 6) {
     $candidateTables = ['meal_plans', 'meals', 'diet_plans'];
     $targetTable = null;
@@ -82,8 +313,10 @@ function fetchLatestMealPlans($conn, $limit = 6) {
     $goalCol = pickFirstCol($cols, ['goal', 'category', 'diet_type', 'tag'], null);
     $descCol = pickFirstCol($cols, ['description', 'details', 'summary', 'notes'], null);
     $kcalCol = pickFirstCol($cols, ['calories', 'kcal', 'daily_calories', 'calorie_count'], null);
+    $carbsCol = pickFirstCol($cols, ['carbs', 'carbohydrates', 'total_carbs', 'carb_grams'], null);
+    $fatsCol = pickFirstCol($cols, ['fats', 'fat', 'total_fat', 'fat_grams'], null);
     $imgCol = pickFirstCol($cols, ['image_url', 'image', 'photo', 'thumbnail', 'img'], null);
-    $detailsCol = pickFirstCol($cols, ['ingredients', 'meal_breakdown', 'schedule', 'items'], null);
+    $instCol = pickFirstCol($cols, ['instructions', 'cooking_instructions', 'recipe_steps', 'preparation'], null);
     $createdCol = pickFirstCol($cols, ['created_at', 'updated_at', $idCol], $idCol);
 
     $selectParts = ["\"{$idCol}\" AS meal_id"];
@@ -91,8 +324,10 @@ function fetchLatestMealPlans($conn, $limit = 6) {
     $selectParts[] = $goalCol ? "\"{$goalCol}\" AS goal" : "'Weight Loss' AS goal";
     $selectParts[] = $descCol ? "\"{$descCol}\" AS description" : "'Personalized nutrition plan tailored to your daily goals.' AS description";
     $selectParts[] = $kcalCol ? "\"{$kcalCol}\" AS calories" : "350 AS calories";
+    $selectParts[] = $carbsCol ? "\"{$carbsCol}\" AS carbs" : "NULL AS carbs";
+    $selectParts[] = $fatsCol ? "\"{$fatsCol}\" AS fats" : "NULL AS fats";
     $selectParts[] = $imgCol ? "\"{$imgCol}\" AS image_path" : "'' AS image_path";
-    $selectParts[] = $detailsCol ? "\"{$detailsCol}\" AS extra_details" : "'' AS extra_details";
+    $selectParts[] = $instCol ? "\"{$instCol}\" AS saved_instructions" : "'' AS saved_instructions";
 
     $sql = "SELECT " . implode(', ', $selectParts) . " FROM \"{$targetTable}\" ORDER BY \"{$createdCol}\" DESC, \"{$idCol}\" DESC LIMIT " . (int)$limit;
     $stmt = $conn->query($sql);
@@ -100,23 +335,54 @@ function fetchLatestMealPlans($conn, $limit = 6) {
 
     $formatted = [];
     foreach ($rows as $r) {
+        $mealId = (int)($r['meal_id'] ?? 0);
+        $title = trim((string)($r['title'] ?? 'Meal Plan')) ?: 'Meal Plan';
+        $goal = trim((string)($r['goal'] ?? 'General Wellness')) ?: 'General Wellness';
+        $description = trim((string)($r['description'] ?? 'Nutrition plan created for your daily routine.'));
+
         $rawKcal = $r['calories'] ?? 0;
         $kcalNum = is_numeric($rawKcal) ? (int)$rawKcal : (int)preg_replace('/[^0-9]/', '', (string)$rawKcal);
+        $calories = $kcalNum > 0 ? $kcalNum : 350;
+
+        $estimated = estimateCarbsAndFats($calories, $goal, $title, $description);
+
+        $rawCarbs = $r['carbs'] ?? null;
+        $carbsNum = ($rawCarbs !== null && $rawCarbs !== '')
+            ? (is_numeric($rawCarbs) ? (int)$rawCarbs : (int)preg_replace('/[^0-9]/', '', (string)$rawCarbs))
+            : 0;
+        $carbs = $carbsNum > 0 ? $carbsNum : $estimated['carbs'];
+
+        $rawFats = $r['fats'] ?? null;
+        $fatsNum = ($rawFats !== null && $rawFats !== '')
+            ? (is_numeric($rawFats) ? (int)$rawFats : (int)preg_replace('/[^0-9]/', '', (string)$rawFats))
+            : 0;
+        $fats = $fatsNum > 0 ? $fatsNum : $estimated['fats'];
+
+        $savedInstructions = trim((string)($r['saved_instructions'] ?? ''));
+        if ($savedInstructions === '') {
+            $cacheKey = buildMealCacheKey($mealId, $title, $goal);
+            $cached = readSharedInstructionCache($cacheKey);
+            if ($cached !== null) {
+                $savedInstructions = $cached;
+            }
+        }
+
         $formatted[] = [
-            'id' => (int)($r['meal_id'] ?? 0),
-            'title' => trim((string)($r['title'] ?? 'Meal Plan')) ?: 'Meal Plan',
-            'goal' => trim((string)($r['goal'] ?? 'General Wellness')) ?: 'General Wellness',
-            'description' => trim((string)($r['description'] ?? 'Nutrition plan created for your daily routine.')),
-            'calories' => $kcalNum > 0 ? $kcalNum : 350,
+            'id' => $mealId,
+            'title' => $title,
+            'goal' => $goal,
+            'description' => $description,
+            'calories' => $calories,
+            'carbs' => $carbs,
+            'fats' => $fats,
             'image' => normalizeMealImageUrl($r['image_path'] ?? ''),
-            'extra_details' => trim((string)($r['extra_details'] ?? ''))
+            'instructions' => $savedInstructions
         ];
     }
 
     return $formatted;
 }
 
-// Endpoint para sa real-time update check nang hindi nire-reload ang buong page
 if (isset($_GET['action']) && $_GET['action'] === 'latest_meals') {
     header('Content-Type: application/json');
     try {
@@ -149,7 +415,6 @@ $latest_message = null;
 $latest_meals = [];
 
 try {
-    // Count unread messages received by this user
     $count_stmt = $conn->prepare("SELECT COUNT(*) as total FROM messages WHERE receiver_id = ? AND status = 0");
     $count_stmt->execute([$user_id]);
     $row = $count_stmt->fetch();
@@ -157,7 +422,6 @@ try {
         $unread_count = (int)$row['total'];
     }
 
-    // Fetch the most recent message for the notification toast
     $msg_stmt = $conn->prepare("
         SELECT m.*, n.fullname as sender_name 
         FROM messages m 
@@ -538,22 +802,63 @@ a{color:inherit}
   place-items:center;
   box-shadow:0 4px 12px rgba(0,0,0,.15);
 }
-.plan-modal-body{padding:22px 24px 26px;}
-.plan-modal-title{margin:8px 0 10px;font-size:22px;font-weight:800;color:#111827;}
+.plan-modal-body{padding:22px 24px 24px;}
+.plan-modal-title{margin:8px 0 8px;font-size:22px;font-weight:800;color:#111827;}
 .plan-modal-kcal{font-size:14px;font-weight:700;color:#15803d;margin-bottom:12px;display:inline-flex;align-items:center;gap:6px;}
-.plan-modal-desc{margin:0 0 14px;font-size:14px;color:#475569;line-height:1.6;white-space:pre-line;}
-.plan-modal-extra{
+
+.macro-row{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px;
+  margin-bottom:14px;
+}
+.macro-box{
   background:#f4f9f6;
   border:1px solid #d9ebe1;
   border-radius:12px;
-  padding:12px 14px;
-  font-size:13px;
-  color:#193028;
-  line-height:1.55;
+  padding:10px 14px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+}
+.macro-box span{font-size:12.5px;font-weight:700;color:#475569;}
+.macro-box strong{font-size:15px;font-weight:800;color:#102019;}
+
+.plan-modal-desc{margin:0 0 14px;font-size:14px;color:#475569;line-height:1.6;white-space:pre-line;}
+
+.instructions-box{
+  background:#f8faf9;
+  border:1px solid #dce8e1;
+  border-radius:14px;
+  padding:14px 16px;
   margin-bottom:18px;
+}
+.instructions-header{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:8px;
+  font-size:13px;
+  font-weight:800;
+  color:#173b32;
+}
+.instructions-tag{
+  font-size:11px;
+  font-weight:700;
+  color:#15803d;
+  background:#dcfce7;
+  padding:2px 8px;
+  border-radius:999px;
+}
+.instructions-content{
+  margin:0;
+  font-size:13.5px;
+  color:#1e293b;
+  line-height:1.6;
   white-space:pre-line;
 }
-.plan-modal-actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}
+.plan-modal-actions{display:flex;justify-content:flex-end;}
 
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .card{
@@ -709,6 +1014,7 @@ a{color:inherit}
   .topbar{align-items:center;margin-bottom:20px}
   .profile-name{display:none}
   .meal-plan-grid{grid-template-columns:1fr}
+  .macro-row{grid-template-columns:1fr}
   .cards{grid-template-columns:1fr}
   .hero{padding:22px;border-radius:19px}
   .hero h2{font-size:29px}
@@ -803,7 +1109,7 @@ a{color:inherit}
 
     <section class="meal-plan-grid" id="latestMealPlansGrid">
       <?php if (!empty($latest_meals)): ?>
-        <?php foreach ($latest_meals as $meal): ?>
+        <?php foreach ($latest_meals as $idx => $meal): ?>
           <article class="meal-plan-card" data-meal-id="<?php echo (int)$meal['id']; ?>">
             <div class="meal-plan-thumb">
               <img src="<?php echo htmlspecialchars($meal['image']); ?>" alt="<?php echo htmlspecialchars($meal['title']); ?>" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';">
@@ -813,7 +1119,7 @@ a{color:inherit}
               <h4 class="meal-plan-title"><?php echo htmlspecialchars($meal['title']); ?></h4>
               <p class="meal-plan-desc"><?php echo htmlspecialchars($meal['description']); ?></p>
               <div class="meal-plan-kcal">🔥 <?php echo number_format((int)$meal['calories']); ?> kcal/day</div>
-              <button type="button" class="btn-view-plan" onclick='openMealPlanModal(<?php echo json_encode($meal); ?>)'>
+              <button type="button" class="btn-view-plan" onclick="openMealPlanByIndex(<?php echo (int)$idx; ?>)">
                 View Plan
               </button>
             </div>
@@ -909,11 +1215,30 @@ a{color:inherit}
       <span id="planModalGoal" class="meal-goal-badge"></span>
       <h3 id="planModalTitle" class="plan-modal-title"></h3>
       <div id="planModalKcal" class="plan-modal-kcal"></div>
+
+      <div class="macro-row">
+        <div class="macro-box">
+          <span>🌾 Carbs</span>
+          <strong id="planModalCarbs">0g</strong>
+        </div>
+        <div class="macro-box">
+          <span>🥑 Fats</span>
+          <strong id="planModalFats">0g</strong>
+        </div>
+      </div>
+
       <p id="planModalDesc" class="plan-modal-desc"></p>
-      <div id="planModalExtra" class="plan-modal-extra" style="display:none;"></div>
+
+      <div class="instructions-box">
+        <div class="instructions-header">
+          <span>👨‍🍳 Cooking Instructions</span>
+          <span id="planInstructionsTag" class="instructions-tag">Shared Guide</span>
+        </div>
+        <p id="planModalInstructions" class="instructions-content">Loading instructions...</p>
+      </div>
+
       <div class="plan-modal-actions">
         <button type="button" class="btn btn-secondary" onclick="closeMealPlanModal()">Close</button>
-        <a id="planModalUseBtn" href="generate_weekly.php" class="btn btn-primary">Use in Weekly Plan →</a>
       </div>
     </div>
   </div>
@@ -946,6 +1271,7 @@ let mascotInputs = {};
 const FALLBACK_MEAL_IMG = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';
 let currentTopMealId = <?php echo !empty($latest_meals) ? (int)$latest_meals[0]['id'] : 0; ?>;
 let currentMealsSnapshot = <?php echo json_encode($latest_meals); ?>;
+let activeModalRequestToken = 0;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -998,21 +1324,24 @@ function renderMealPlansGrid(meals) {
 function openMealPlanByIndex(idx) {
   const meal = currentMealsSnapshot[idx];
   if (meal) {
-    openMealPlanModal(meal);
+    openMealPlanModal(meal, idx);
   }
 }
 
-function openMealPlanModal(meal) {
+async function openMealPlanModal(meal, snapshotIdx = -1) {
   const modal = document.getElementById('viewPlanModal');
   if (!modal || !meal) return;
 
+  const requestToken = ++activeModalRequestToken;
   const imgEl = document.getElementById('planModalImg');
   const goalEl = document.getElementById('planModalGoal');
   const titleEl = document.getElementById('planModalTitle');
   const kcalEl = document.getElementById('planModalKcal');
+  const carbsEl = document.getElementById('planModalCarbs');
+  const fatsEl = document.getElementById('planModalFats');
   const descEl = document.getElementById('planModalDesc');
-  const extraEl = document.getElementById('planModalExtra');
-  const useBtn = document.getElementById('planModalUseBtn');
+  const instEl = document.getElementById('planModalInstructions');
+  const tagEl = document.getElementById('planInstructionsTag');
 
   imgEl.src = meal.image || FALLBACK_MEAL_IMG;
   imgEl.onerror = function() { this.src = FALLBACK_MEAL_IMG; };
@@ -1021,24 +1350,61 @@ function openMealPlanModal(meal) {
   goalEl.textContent = meal.goal || 'General Wellness';
   titleEl.textContent = meal.title || 'Meal Plan';
   kcalEl.textContent = `🔥 ${Number(meal.calories || 350).toLocaleString()} kcal/day`;
+  carbsEl.textContent = `${Number(meal.carbs || 0)}g`;
+  fatsEl.textContent = `${Number(meal.fats || 0)}g`;
   descEl.textContent = meal.description || 'Nutrition plan tailored for your daily goals.';
 
-  if (meal.extra_details && String(meal.extra_details).trim() !== '') {
-    extraEl.style.display = 'block';
-    extraEl.textContent = meal.extra_details;
-  } else {
-    extraEl.style.display = 'none';
-    extraEl.textContent = '';
+  modal.classList.add('active');
+
+  if (meal.instructions && String(meal.instructions).trim() !== '') {
+    instEl.textContent = meal.instructions;
+    tagEl.textContent = 'Shared Guide';
+    return;
   }
 
-  useBtn.href = meal.id
-    ? `generate_weekly.php?plan_id=${encodeURIComponent(meal.id)}`
-    : 'generate_weekly.php';
+  instEl.textContent = 'Generating shared cooking instructions...';
+  tagEl.textContent = 'AI Assistant';
 
-  modal.classList.add('active');
+  try {
+    const formData = new URLSearchParams();
+    formData.append('meal_id', String(meal.id || 0));
+    formData.append('title', String(meal.title || 'Meal Plan'));
+    formData.append('goal', String(meal.goal || 'General Wellness'));
+    formData.append('calories', String(meal.calories || 350));
+    formData.append('carbs', String(meal.carbs || 0));
+    formData.append('fats', String(meal.fats || 0));
+    formData.append('description', String(meal.description || ''));
+    formData.append('existing_instructions', String(meal.instructions || ''));
+
+    const res = await fetch('dashboard.php?action=ai_instructions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: formData.toString()
+    });
+    const data = await res.json();
+    if (requestToken !== activeModalRequestToken) return;
+
+    if (data && data.ok && data.instructions) {
+      instEl.textContent = data.instructions;
+      tagEl.textContent = data.cached ? 'Shared Guide' : 'Saved for All Users';
+      meal.instructions = data.instructions;
+      if (snapshotIdx >= 0 && currentMealsSnapshot[snapshotIdx]) {
+        currentMealsSnapshot[snapshotIdx].instructions = data.instructions;
+      }
+    } else {
+      instEl.textContent = '1. Prepare fresh ingredients.\n2. Cook evenly until done and serve warm.';
+      tagEl.textContent = 'Guide';
+    }
+  } catch (err) {
+    if (requestToken === activeModalRequestToken) {
+      instEl.textContent = '1. Prepare fresh ingredients.\n2. Cook evenly until done and serve warm.';
+      tagEl.textContent = 'Guide';
+    }
+  }
 }
 
 function closeMealPlanModal() {
+  activeModalRequestToken++;
   const modal = document.getElementById('viewPlanModal');
   if (modal) modal.classList.remove('active');
 }
@@ -1063,7 +1429,6 @@ async function syncLatestMealPlans() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  // Poll every 6 seconds and whenever user returns to the tab
   setInterval(syncLatestMealPlans, 6000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) syncLatestMealPlans();
@@ -1238,10 +1603,3 @@ document.getElementById('logoutModal').addEventListener('click', function(e) {
 </script>
 </body>
 </html>
-```[cite: 17, 18]
-
-<ElicitationsGroup message="Gusto mo pa bang i-customize ang Latest Meal Plans o View Plan modal?">
-  <Elicitation label="Itugma sa eksaktong table/columns" query="I-adjust ang fetchLatestMealPlans sa dashboard.php para tumugma sa eksaktong meal table at column names ko."/>
-  <Elicitation label="May filter ayon sa goal" query="Magdagdag ng goal filter buttons (Weight Loss, Muscle Gain, etc.) sa Latest Meal Plans ng dashboard.php."/>
-  <Elicitation label="I-save ang napiling plan" query="Kapag pinindot ang Use in Weekly Plan sa modal, i-save agad ang napiling meal plan para sa user."/>
-</ElicitationsGroup>
