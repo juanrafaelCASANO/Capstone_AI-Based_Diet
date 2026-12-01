@@ -31,10 +31,28 @@ if (!$nutri) {
 $nutri_lat = floatval($nutri['latitude'] ?? 14.3498);
 $nutri_lng = floatval($nutri['longitude'] ?? 121.0794);
 
-// Kunin ang impormasyon ng user kasama ang body info kung mayroon man
-$user_stmt = $conn->prepare("SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal FROM users WHERE id = ?");
-$user_stmt->execute([$user_id]);
-$user_data = $user_stmt->fetch(PDO::FETCH_ASSOC);
+// Kunin ang impormasyon ng user kasama ang body info at dietary details kung mayroon man
+$user_data = null;
+$queries = [
+    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, dietary_preference, allergies FROM users WHERE id = ?",
+    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, dietary_preference, food_allergies AS allergies FROM users WHERE id = ?",
+    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal, dietary_preference FROM users WHERE id = ?",
+    "SELECT fullname, email, address, latitude, longitude, age, gender, height, weight, goal FROM users WHERE id = ?"
+];
+
+foreach ($queries as $sqlQuery) {
+    try {
+        $user_stmt = $conn->prepare($sqlQuery);
+        $user_stmt->execute([$user_id]);
+        $fetched = $user_stmt->fetch(PDO::FETCH_ASSOC);
+        if ($fetched) {
+            $user_data = $fetched;
+            break;
+        }
+    } catch (Exception $e) {
+        // Subukan ang susunod na query kung may column name na magkaiba
+    }
+}
 
 if (!$user_data) {
     header("Location: inbox.php");
@@ -53,6 +71,13 @@ $client_gender = $user_data['gender'] ?? 'N/A';
 $client_height = $user_data['height'] ?? 'N/A';
 $client_weight = $user_data['weight'] ?? 'N/A';
 $client_goal = $user_data['goal'] ?? 'N/A';
+
+// Dietary Preference at Food Allergies / Restrictions ng User
+$raw_dietary = trim((string)($user_data['dietary_preference'] ?? ''));
+$client_dietary = $raw_dietary !== '' ? $raw_dietary : 'None specified';
+
+$raw_allergies = trim((string)($user_data['allergies'] ?? ''));
+$client_allergies = $raw_allergies !== '' ? $raw_allergies : 'None listed';
 
 // Function para sa Haversine distance calculation
 function calculateDistance($lat1, $lon1, $lat2, $lon2) {
@@ -266,9 +291,17 @@ a { color: inherit; text-decoration: none; }
 .client-info-body div {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
 }
 .client-info-body strong {
   color: var(--text);
+  text-align: right;
+  word-break: break-word;
+}
+.dietary-divider {
+  border-top: 1px dashed var(--border);
+  margin: 2px 0;
 }
 
 .view-map-btn {
@@ -641,7 +674,7 @@ a { color: inherit; text-decoration: none; }
         </div>
       </div>
 
-      <!-- Client Info Right Column (Without Kabi) -->
+      <!-- Client Info Right Column -->
       <div class="client-info-col">
         <div class="client-info-panel">
           <div class="client-avatar-large">
@@ -660,6 +693,9 @@ a { color: inherit; text-decoration: none; }
             <div><span>Height:</span> <strong><?php echo htmlspecialchars($client_height); ?> cm</strong></div>
             <div><span>Weight:</span> <strong><?php echo htmlspecialchars($client_weight); ?> kg</strong></div>
             <div><span>Goal:</span> <strong><?php echo htmlspecialchars($client_goal); ?></strong></div>
+            <div class="dietary-divider"></div>
+            <div><span>Dietary:</span> <strong><?php echo htmlspecialchars($client_dietary); ?></strong></div>
+            <div><span>Allergies:</span> <strong><?php echo htmlspecialchars($client_allergies); ?></strong></div>
           </div>
 
           <button type="button" class="view-map-btn" onclick="openClientMap(<?php echo $client_lat; ?>, <?php echo $client_lng; ?>, '<?php echo htmlspecialchars(addslashes($client_name)); ?>', '<?php echo htmlspecialchars(addslashes($client_address)); ?>')">
@@ -966,3 +1002,4 @@ fetchMessages();
 </script>
 </body>
 </html>
+```[cite: 22, 23, 24]
