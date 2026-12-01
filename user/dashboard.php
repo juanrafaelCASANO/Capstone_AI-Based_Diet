@@ -234,7 +234,6 @@ function generateCookingInstructionsWithAI($title, $goal, $calories, $carbs, $fa
     return buildFallbackCookingInstructions($title, $goal, $description);
 }
 
-// Shared endpoint: Kung may nauna nang nag-generate (hal. User 1), parehong instruction ang ibibigay sa User 2
 if (isset($_GET['action']) && $_GET['action'] === 'ai_instructions') {
     header('Content-Type: application/json');
     $mealId = (int)($_POST['meal_id'] ?? $_GET['meal_id'] ?? 0);
@@ -287,7 +286,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'ai_instructions') {
     exit;
 }
 
-function fetchLatestMealPlans($conn, $limit = 6) {
+function fetchLatestMealPlans($conn, $limit = 12) {
     $candidateTables = ['meal_plans', 'meals', 'diet_plans'];
     $targetTable = null;
     foreach ($candidateTables as $tbl) {
@@ -384,7 +383,7 @@ function fetchLatestMealPlans($conn, $limit = 6) {
 if (isset($_GET['action']) && $_GET['action'] === 'latest_meals') {
     header('Content-Type: application/json');
     try {
-        $meals = fetchLatestMealPlans($conn, 6);
+        $meals = fetchLatestMealPlans($conn, 12);
         $topId = !empty($meals) ? $meals[0]['id'] : 0;
         echo json_encode([
             'ok' => true,
@@ -435,7 +434,7 @@ try {
 }
 
 try {
-    $latest_meals = fetchLatestMealPlans($conn, 6);
+    $latest_meals = fetchLatestMealPlans($conn, 12);
 } catch (Exception $e) {
     $latest_meals = [];
 }
@@ -624,10 +623,15 @@ a{color:inherit}
 }
 .hero-stat span{display:block;color:var(--muted);font-size:12px;line-height:1.4;margin-top:6px}
 
-.section-title{display:flex;align-items:end;justify-content:space-between;gap:15px;margin:30px 0 14px}
+.section-title{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:30px 0 14px;flex-wrap:wrap}
 .section-title h3{margin:0;font-size:18px}
-.section-title p{margin:0;color:var(--muted);font-size:13px}
+.section-title p{margin:3px 0 0;color:var(--muted);font-size:13px}
 
+.meal-controls{
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
 .live-pill{
   display:inline-flex;align-items:center;gap:6px;
   font-size:12px;font-weight:700;color:#15803d;
@@ -643,7 +647,44 @@ a{color:inherit}
   50%{opacity:.45;transform:scale(1.25)}
 }
 
-/* BROWSE-STYLE MEAL PLAN CARDS */
+.carousel-nav-group{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+}
+.carousel-btn{
+  width:36px;
+  height:36px;
+  border-radius:10px;
+  border:1px solid var(--border);
+  background:#fff;
+  color:var(--text);
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+  font-size:14px;
+  font-weight:700;
+  box-shadow:0 4px 10px rgba(27,61,48,.05);
+  transition:background .18s ease,border-color .18s ease,transform .18s ease,opacity .18s ease;
+}
+.carousel-btn:hover:not(:disabled){
+  background:var(--green-soft);
+  border-color:#b7d8c5;
+  transform:translateY(-1px);
+}
+.carousel-btn:disabled{
+  opacity:.4;
+  cursor:not-allowed;
+}
+.carousel-page-info{
+  font-size:12px;
+  font-weight:700;
+  color:var(--muted);
+  min-width:44px;
+  text-align:center;
+}
+
+/* 3 CARDS PER VIEW ON DESKTOP */
 .meal-plan-grid{
   display:grid;
   grid-template-columns:repeat(3,minmax(0,1fr));
@@ -988,9 +1029,6 @@ a{color:inherit}
 }
 
 .overlay{display:none}
-@media(max-width:1024px){
-  .meal-plan-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-}
 @media(max-width:900px){
   .sidebar{width:240px;flex-basis:240px}
   .hero{grid-template-columns:1fr}
@@ -1017,7 +1055,7 @@ a{color:inherit}
   .hero{padding:22px;border-radius:19px}
   .hero h2{font-size:29px}
   .hero-stat{display:none}
-  .section-title{align-items:flex-start;flex-direction:column;gap:4px}
+  .section-title{align-items:flex-start;flex-direction:column;gap:8px}
   .bottom-right-toast { right: 15px; left: 15px; width: auto; }
 }
 @media(max-width:420px){
@@ -1096,18 +1134,29 @@ a{color:inherit}
       </div>
     </section>
 
-    <!-- LATEST ADDED MEAL PLANS (AUTO-SYNCED WHEN ADMIN OR NUTRITIONIST ADDS ONE) -->
+    <!-- LATEST ADDED MEAL PLANS (3 PER VIEW WITH LEFT/RIGHT BUTTONS & LIVE SYNC) -->
     <div class="section-title">
       <div>
         <h3>Latest Meal Plans</h3>
         <p>Automatically updates when an admin or nutritionist adds a new meal plan.</p>
       </div>
-      <span class="live-pill"><span class="live-dot"></span>Live Sync</span>
+      <div class="meal-controls">
+        <span class="live-pill"><span class="live-dot"></span>Live Sync</span>
+        <div class="carousel-nav-group" id="mealCarouselNav" style="<?php echo count($latest_meals) > 3 ? 'display:inline-flex;' : 'display:none;'; ?>">
+          <button type="button" class="carousel-btn" id="prevMealsBtn" onclick="slideMealPlans(-1)" aria-label="Previous meal plans">
+            <i class="fa-solid fa-chevron-left"></i>
+          </button>
+          <span class="carousel-page-info" id="mealPageInfo">1 / <?php echo max(1, (int)ceil(count($latest_meals) / 3)); ?></span>
+          <button type="button" class="carousel-btn" id="nextMealsBtn" onclick="slideMealPlans(1)" aria-label="Next meal plans">
+            <i class="fa-solid fa-chevron-right"></i>
+          </button>
+        </div>
+      </div>
     </div>
 
     <section class="meal-plan-grid" id="latestMealPlansGrid">
       <?php if (!empty($latest_meals)): ?>
-        <?php foreach ($latest_meals as $idx => $meal): ?>
+        <?php foreach (array_slice($latest_meals, 0, 3) as $idx => $meal): ?>
           <article class="meal-plan-card" data-meal-id="<?php echo (int)$meal['id']; ?>">
             <div class="meal-plan-thumb">
               <img src="<?php echo htmlspecialchars($meal['image']); ?>" alt="<?php echo htmlspecialchars($meal['title']); ?>" onerror="this.src='https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';">
@@ -1269,7 +1318,12 @@ let mascotInputs = {};
 const FALLBACK_MEAL_IMG = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';
 let currentTopMealId = <?php echo !empty($latest_meals) ? (int)$latest_meals[0]['id'] : 0; ?>;
 let currentMealsSnapshot = <?php echo json_encode($latest_meals); ?>;
+let mealSlideStart = 0;
 let activeModalRequestToken = 0;
+
+function getCardsPerView() {
+  return window.innerWidth <= 720 ? 1 : 3;
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -1286,11 +1340,50 @@ function formatPlainInstructions(text) {
     .trim();
 }
 
+function updateCarouselControls() {
+  const navEl = document.getElementById('mealCarouselNav');
+  const prevBtn = document.getElementById('prevMealsBtn');
+  const nextBtn = document.getElementById('nextMealsBtn');
+  const pageInfo = document.getElementById('mealPageInfo');
+  if (!navEl || !prevBtn || !nextBtn || !pageInfo) return;
+
+  const perView = getCardsPerView();
+  const total = currentMealsSnapshot.length;
+
+  if (total <= perView) {
+    navEl.style.display = 'none';
+    return;
+  }
+
+  navEl.style.display = 'inline-flex';
+  const maxStart = Math.max(0, total - perView);
+  if (mealSlideStart > maxStart) {
+    mealSlideStart = maxStart;
+  }
+
+  const totalPages = Math.ceil(total / perView);
+  const currentPage = Math.min(totalPages, Math.floor(mealSlideStart / perView) + 1);
+
+  prevBtn.disabled = mealSlideStart <= 0;
+  nextBtn.disabled = mealSlideStart >= maxStart;
+  pageInfo.textContent = `${currentPage} / ${totalPages}`;
+}
+
+function slideMealPlans(direction) {
+  const perView = getCardsPerView();
+  const total = currentMealsSnapshot.length;
+  const maxStart = Math.max(0, total - perView);
+  mealSlideStart = Math.min(maxStart, Math.max(0, mealSlideStart + direction * perView));
+  renderMealPlansGrid(currentMealsSnapshot);
+}
+
 function renderMealPlansGrid(meals) {
   const grid = document.getElementById('latestMealPlansGrid');
   if (!grid) return;
 
   if (!Array.isArray(meals) || meals.length === 0) {
+    mealSlideStart = 0;
+    updateCarouselControls();
     grid.innerHTML = `
       <div class="meal-empty-box">
         <p style="margin:0 0 8px;font-weight:700;color:var(--text);">No meal plans added yet.</p>
@@ -1300,7 +1393,19 @@ function renderMealPlansGrid(meals) {
     return;
   }
 
-  grid.innerHTML = meals.map((meal, idx) => {
+  const perView = getCardsPerView();
+  const maxStart = Math.max(0, meals.length - perView);
+  if (mealSlideStart > maxStart) {
+    mealSlideStart = maxStart;
+  }
+
+  const sliceEnd = Math.min(meals.length, mealSlideStart + perView);
+  const visibleItems = [];
+  for (let i = mealSlideStart; i < sliceEnd; i++) {
+    visibleItems.push({ meal: meals[i], idx: i });
+  }
+
+  grid.innerHTML = visibleItems.map(({ meal, idx }) => {
     const safeImg = escapeHtml(meal.image || FALLBACK_MEAL_IMG);
     const safeTitle = escapeHtml(meal.title || 'Meal Plan');
     const safeGoal = escapeHtml(meal.goal || 'General Wellness');
@@ -1323,6 +1428,8 @@ function renderMealPlansGrid(meals) {
       </article>
     `;
   }).join('');
+
+  updateCarouselControls();
 }
 
 function openMealPlanByIndex(idx) {
@@ -1424,8 +1531,12 @@ async function syncLatestMealPlans() {
     const newSignature = JSON.stringify(data.meals);
     const oldSignature = JSON.stringify(currentMealsSnapshot);
     if (newSignature !== oldSignature) {
+      const hadNewTopMeal = (data.top_id || 0) !== currentTopMealId;
       currentMealsSnapshot = data.meals;
       currentTopMealId = data.top_id || 0;
+      if (hadNewTopMeal) {
+        mealSlideStart = 0;
+      }
       renderMealPlansGrid(data.meals);
     }
   } catch (e) {
@@ -1434,9 +1545,14 @@ async function syncLatestMealPlans() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  updateCarouselControls();
   setInterval(syncLatestMealPlans, 6000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) syncLatestMealPlans();
+  });
+
+  window.addEventListener('resize', () => {
+    renderMealPlansGrid(currentMealsSnapshot);
   });
 
   const planModal = document.getElementById('viewPlanModal');
@@ -1608,4 +1724,4 @@ document.getElementById('logoutModal').addEventListener('click', function(e) {
 </script>
 </body>
 </html>
-```[cite: 15, 17, 18]
+```[cite: 18, 19]
