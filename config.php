@@ -37,5 +37,5 @@ define('FIREBASE_APP_ID', '1:285856196933:web:4cce0bcbd56aa4c8bf762c');
 // ============================================================
 // TEXTBEE SMS API CONFIGURATION
 // ============================================================
-define('TEXTBEE_API_KEY', getenv('TEXTBEE_API_KEY') ?: 'txb_3fsPevHJvqEIoVVr9cR2QmVxKsB4wRm4');
+define('TEXTBEE_API_KEY', getenv('TEXTBEE_API_KEY') ?: 'txb_RzvRMjAwraDf2Eu2x1briQl88qgiNmQQ');
 ?>
