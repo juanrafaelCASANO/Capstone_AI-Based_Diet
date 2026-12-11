@@ -3,6 +3,8 @@ session_start();
 require_once '../config.php';
 require_once '../logs/activity_logger.php';
 
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
+
 $errors = [];
 $success_msg = "";
 
@@ -10,7 +12,7 @@ $success_msg = "";
 // TEXTBEE SMS HELPER FUNCTION FOR 2FA
 // ======================================================
 function sendTextBeeSMS($phoneNumber, $message) {
-    $textbeeKey = getenv('TEXTBEE_API_KEY'); 
+    $textbeeKey = getenv('TEXTBEE_API_KEY') ?: (defined('TEXTBEE_API_KEY') ? TEXTBEE_API_KEY : '');
     
     $phoneNumber = trim($phoneNumber);
     if (strpos($phoneNumber, '09') === 0) {
@@ -173,7 +175,7 @@ if (isset($_POST['login'])) {
                     } elseif ($nutri_status === 'pending') {
                         $errors[] = ['title' => 'Account Pending', 'desc' => 'Your application is under review by an admin.'];
                     } elseif ($nutri_status === 'inactive') {
-                        $errors[] = ['title' => 'Account Inactive', 'desc' => 'Your nutritionist account is currently inactive. <a href="request_reactivation.php" style="color: #9f1239; font-weight: 700; text-decoration: underline;">Click here to request reactivation</a>.'];
+                        $errors[] = ['title' => 'Account Inactive', 'desc' => 'Your nutritionist account is currently inactive. <a href="request_reactivation.php" class="reactivation-link">Click here to request reactivation</a>.'];
                     } else {
                         $errors[] = ['title' => 'Account Rejected', 'desc' => 'Your nutritionist application has been declined.'];
                     }
@@ -251,7 +253,7 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
 
-    <style>
+    <style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
         :root{
             --bg:#f5f8f6;
             --surface:#ffffff;
@@ -409,6 +411,16 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             font-size: 15px;
         }
 
+        .otp-timer-note {
+            font-size: 13px;
+            color: #dc2626;
+            font-weight: 600;
+        }
+        .otp-expired-text {
+            color: #dc2626;
+            font-weight: 700;
+        }
+
         .alert-card { 
             display: flex; 
             align-items: flex-start; 
@@ -437,6 +449,11 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
         }
         .alert-card i { margin-top: 3px; font-size: 16px; }
         .alert-card strong { font-family: 'Manrope', sans-serif; font-size: 14px; display: block; margin-bottom: 2px; }
+        .reactivation-link {
+            color: #9f1239;
+            font-weight: 700;
+            text-decoration: underline;
+        }
 
         .form-group { 
             text-align: left; 
@@ -493,6 +510,9 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             z-index: 5;
             display: none;
         }
+        .input-box i.toggle-password.visible {
+            display: block;
+        }
         .input-box i.toggle-password:hover {
             color: var(--primary-dark);
         }
@@ -509,6 +529,12 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
         }
         .input-box input.no-toggle {
             padding-right: 18px;
+        }
+        .input-box input.otp-input {
+            text-align: center;
+            letter-spacing: 4px;
+            font-weight: 700;
+            font-size: 18px;
         }
         .input-box input:focus {
             outline: none;
@@ -536,6 +562,9 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             font-size: 13px; 
             color: var(--muted); 
             line-height: 1.5;
+        }
+        .terms-label-clickable {
+            cursor: pointer;
         }
         .terms-link-btn {
             background: none;
@@ -566,11 +595,20 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             font-size: 15px;
             cursor: pointer;
             box-shadow: 0 12px 26px rgba(8,129,81,.20);
-            transition: transform .25s ease, box-shadow .25s ease;
+            transition: transform .25s ease, box-shadow .25s ease, opacity .25s ease;
         }
         .btn-primary:hover {
             transform: translateY(-3px);
             box-shadow: 0 16px 32px rgba(8,129,81,.28);
+        }
+        .btn-primary.disabled-state {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .btn-primary.modal-agree-btn {
+            width: auto;
+            min-height: 42px;
+            padding: 0 18px;
         }
 
         .btn-secondary-modal {
@@ -801,18 +839,18 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
                     </div>
                     <div class="input-box">
                         <i class="fa-solid fa-lock field-icon"></i>
-                        <input type="password" id="password" name="password" placeholder="Enter your password" required oninput="handlePasswordInput(this, 'toggle_pwd')">
-                        <i class="fa-solid fa-eye toggle-password" id="toggle_pwd" onclick="togglePassword('password', this)" title="Show/Hide Password"></i>
+                        <input type="password" id="password" name="password" placeholder="Enter your password" required>
+                        <i class="fa-solid fa-eye toggle-password" id="toggle_pwd" title="Show/Hide Password"></i>
                     </div>
                 </div>
                 
                 <div class="terms-group">
                     <input type="checkbox" id="terms" name="terms_accepted" required>
                     <span class="terms-text">
-                        <label for="terms" style="cursor:pointer;">I agree to the</label>
-                        <button type="button" class="terms-link-btn" onclick="openLegalModal('terms')">Terms of Service</button>
+                        <label for="terms" class="terms-label-clickable">I agree to the</label>
+                        <button type="button" class="terms-link-btn" data-legal-tab="terms">Terms of Service</button>
                         <span>and</span>
-                        <button type="button" class="terms-link-btn" onclick="openLegalModal('privacy')">Privacy Policy</button>.
+                        <button type="button" class="terms-link-btn" data-legal-tab="privacy">Privacy Policy</button>.
                     </span>
                 </div>
                 
@@ -827,7 +865,7 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             <h1>Two-Factor Authentication</h1>
             <p class="subtitle">
                 Enter the 6-digit code sent via SMS to <strong><?php echo htmlspecialchars($masked_phone_display); ?></strong>.<br>
-                <span style="font-size: 13px; color: #dc2626; font-weight: 600;" id="timer-text">Code expires in: <span id="countdown">03:00</span></span>
+                <span class="otp-timer-note" id="timer-text">Code expires in: <span id="countdown">03:00</span></span>
             </p>
             
             <form method="POST" action="login.php" id="otp-form">
@@ -835,7 +873,7 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
                     <label for="otp_code">Verification Code (OTP)</label>
                     <div class="input-box">
                         <i class="fa-solid fa-key field-icon"></i>
-                        <input type="text" id="otp_code" name="otp_code" class="no-toggle" placeholder="Enter 6-digit code" maxlength="6" pattern="\d{6}" autocomplete="one-time-code" required autofocus style="text-align: center; letter-spacing: 4px; font-weight: 700; font-size: 18px;">
+                        <input type="text" id="otp_code" name="otp_code" class="no-toggle otp-input" placeholder="Enter 6-digit code" maxlength="6" pattern="\d{6}" autocomplete="one-time-code" required autofocus>
                     </div>
                 </div>
                 
@@ -848,33 +886,38 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             
             <div class="signup-link"><a href="login.php?cancel=true">Cancel / Back to Sign In</a></div>
 
-            <script>
-                let timeLeft = <?php echo $remaining_seconds; ?>;
-                const countdownElement = document.getElementById('countdown');
-                const timerText = document.getElementById('timer-text');
-                const verifyBtn = document.getElementById('verify-btn');
-                const resendBtn = document.getElementById('resend-btn');
-                const otpInput = document.getElementById('otp_code');
+            <script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+                (() => {
+                    let timeLeft = <?php echo (int)$remaining_seconds; ?>;
+                    const countdownElement = document.getElementById('countdown');
+                    const timerText = document.getElementById('timer-text');
+                    const verifyBtn = document.getElementById('verify-btn');
+                    const resendBtn = document.getElementById('resend-btn');
+                    const otpInput = document.getElementById('otp_code');
 
-                const timer = setInterval(function() {
-                    if (timeLeft <= 0) {
-                        clearInterval(timer);
-                        countdownElement.textContent = "00:00";
-                        timerText.innerHTML = "<span style='color: #dc2626; font-weight: 700;'>Verification code has expired. Please click Resend OTP.</span>";
-                        
-                        resendBtn.classList.add('active');
-                        verifyBtn.disabled = true;
-                        verifyBtn.style.opacity = "0.5";
-                        verifyBtn.style.cursor = "not-allowed";
-                        otpInput.disabled = true;
-                    } else {
-                        let minutes = Math.floor(timeLeft / 60);
-                        let seconds = timeLeft % 60;
-                        countdownElement.textContent = 
-                            String(minutes).padStart(2, '0') + ":" + String(seconds).padStart(2, '0');
-                        timeLeft--;
-                    }
-                }, 1000);
+                    const timer = setInterval(function() {
+                        if (timeLeft <= 0) {
+                            clearInterval(timer);
+                            if (countdownElement) countdownElement.textContent = "00:00";
+                            if (timerText) timerText.innerHTML = "<span class='otp-expired-text'>Verification code has expired. Please click Resend OTP.</span>";
+                            
+                            if (resendBtn) resendBtn.classList.add('active');
+                            if (verifyBtn) {
+                                verifyBtn.disabled = true;
+                                verifyBtn.classList.add('disabled-state');
+                            }
+                            if (otpInput) otpInput.disabled = true;
+                        } else {
+                            let minutes = Math.floor(timeLeft / 60);
+                            let seconds = timeLeft % 60;
+                            if (countdownElement) {
+                                countdownElement.textContent = 
+                                    String(minutes).padStart(2, '0') + ":" + String(seconds).padStart(2, '0');
+                            }
+                            timeLeft--;
+                        }
+                    }, 1000);
+                })();
             </script>
         <?php endif; ?>
     </div>
@@ -885,24 +928,24 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
     <div class="legal-modal-card">
         <div class="legal-modal-header">
             <h3 id="legalModalTitle">Terms of Service</h3>
-            <button type="button" class="legal-close-btn" onclick="closeLegalModal()" aria-label="Close modal">&times;</button>
+            <button type="button" class="legal-close-btn" data-legal-action="close" aria-label="Close modal">&times;</button>
         </div>
 
         <div class="legal-tabs">
-            <button type="button" class="legal-tab-btn active" id="tabTermsBtn" onclick="switchLegalTab('terms')">Terms of Service</button>
-            <button type="button" class="legal-tab-btn" id="tabPrivacyBtn" onclick="switchLegalTab('privacy')">Privacy Policy</button>
+            <button type="button" class="legal-tab-btn active" id="tabTermsBtn" data-legal-tab="terms">Terms of Service</button>
+            <button type="button" class="legal-tab-btn" id="tabPrivacyBtn" data-legal-tab="privacy">Privacy Policy</button>
         </div>
 
         <div class="legal-modal-body" id="legalModalBody"></div>
 
         <div class="legal-modal-footer">
-            <button type="button" class="btn-secondary-modal" onclick="closeLegalModal()">Close</button>
-            <button type="button" class="btn-primary" style="width:auto;min-height:42px;padding:0 18px;" onclick="acceptLegalTerms()">Agree &amp; Check Box</button>
+            <button type="button" class="btn-secondary-modal" data-legal-action="close">Close</button>
+            <button type="button" class="btn-primary modal-agree-btn" data-legal-action="agree">Agree &amp; Check Box</button>
         </div>
     </div>
 </div>
 
-<script>
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
     const LEGAL_CONTENT = {
         terms: `
             <h4>1. Acceptance of Terms</h4>
@@ -955,20 +998,20 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
         closeLegalModal();
     }
 
-    function handlePasswordInput(input, iconId) {
-        const icon = document.getElementById(iconId);
+    function handlePasswordInput(input, icon) {
+        if (!input || !icon) return;
         if (input.value.length > 0) {
-            icon.style.display = 'block';
+            icon.classList.add('visible');
         } else {
-            icon.style.display = 'none';
+            icon.classList.remove('visible');
             input.type = 'password';
             icon.classList.remove('fa-eye-slash');
             icon.classList.add('fa-eye');
         }
     }
 
-    function togglePassword(inputId, icon) {
-        const input = document.getElementById(inputId);
+    function togglePassword(input, icon) {
+        if (!input || !icon) return;
         if (input.type === 'password') {
             input.type = 'text';
             icon.classList.remove('fa-eye');
@@ -982,6 +1025,28 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
 
     document.addEventListener('DOMContentLoaded', () => {
         const legalModal = document.getElementById('legalModal');
+        const passwordInput = document.getElementById('password');
+        const togglePwdIcon = document.getElementById('toggle_pwd');
+
+        if (passwordInput && togglePwdIcon) {
+            passwordInput.addEventListener('input', () => handlePasswordInput(passwordInput, togglePwdIcon));
+            togglePwdIcon.addEventListener('click', () => togglePassword(passwordInput, togglePwdIcon));
+        }
+
+        document.querySelectorAll('[data-legal-tab]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                openLegalModal(btn.getAttribute('data-legal-tab') || 'terms');
+            });
+        });
+
+        document.querySelectorAll('[data-legal-action="close"]').forEach(btn => {
+            btn.addEventListener('click', closeLegalModal);
+        });
+
+        document.querySelectorAll('[data-legal-action="agree"]').forEach(btn => {
+            btn.addEventListener('click', acceptLegalTerms);
+        });
+
         if (legalModal) {
             legalModal.addEventListener('click', (event) => {
                 if (event.target === legalModal) {
@@ -1000,3 +1065,6 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
 
 </body>
 </html>
+```[cite: 10]
+
+Aling PHP file ang gusto mong isunod pagkatapos ng `login.php`?

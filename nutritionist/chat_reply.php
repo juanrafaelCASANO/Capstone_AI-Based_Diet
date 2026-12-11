@@ -7,6 +7,7 @@ if (!isset($_SESSION['user_id'])) {
     exit;
 }
 
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
 $nutri_id = $_SESSION['user_id'];
 $user_id = $_GET['user_id'] ?? 0;
 
@@ -136,7 +137,7 @@ try {
 <!-- Leaflet CSS para sa MapTiler -->
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.3/dist/leaflet.css" />
 
-<style>
+<style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
 :root {
   --navy: #0f3a2e;
   --navy-2: #165242;
@@ -193,10 +194,22 @@ a { color: inherit; text-decoration: none; }
 .brand strong { display: block; font-size: 17px; letter-spacing: -.2px; }
 .brand span { display: block; color: #99f6e4; font-size: 12px; margin-top: 2px; }
 
+.back-inbox-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #99f6e4;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 16px;
+  padding: 0 10px;
+}
+
 .nav-label {
   padding: 0 12px 8px; color: #80e0d0;
   text-transform: uppercase; letter-spacing: .11em; font-size: 10px; font-weight: 800;
 }
+.nav-label-spaced { margin-top: 10px; }
 .nav { display: grid; gap: 6px; }
 .nav a {
   display: flex; align-items: center; gap: 12px;
@@ -320,6 +333,23 @@ a { color: inherit; text-decoration: none; }
   transition: background .2s, transform .2s;
 }
 .view-map-btn:hover { background: var(--teal-dark); transform: translateY(-1px); }
+.map-icon-spacing { margin-right: 4px; }
+
+.clear-chat-btn {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
+  padding: 7px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.2s;
+}
+.clear-chat-btn:hover { background: #fee2e2; }
 
 /* MODAL STYLES */
 .logout-modal-overlay {
@@ -337,6 +367,14 @@ a { color: inherit; text-decoration: none; }
 .logout-modal-icon {
   width: 56px; height: 56px; background: #fef2f2; color: #dc2626; font-size: 26px;
   border-radius: 50%; display: grid; place-items: center; margin: 0 auto 16px;
+}
+.logout-modal-icon.alert-icon-danger {
+  background: #fef2f2;
+  color: #dc2626;
+}
+.logout-modal-icon.alert-icon-info {
+  background: #e6fffa;
+  color: var(--teal);
 }
 .logout-modal-card h3 { margin: 0 0 8px; font-size: 20px; font-weight: 700; color: #112d25; }
 .logout-modal-card p { margin: 0 0 24px; font-size: 14px; color: #5c736c; line-height: 1.5; }
@@ -367,6 +405,7 @@ a { color: inherit; text-decoration: none; }
 
 .main { min-width: 0; flex: 1; padding: 26px clamp(18px, 4vw, 48px) 48px; display: flex; flex-direction: column; height: 100vh; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-shrink: 0; }
+.topbar-left { display: flex; align-items: center; gap: 12px; }
 .menu-btn {
   display: none; border: 1px solid var(--border); background: #fff;
   width: 44px; height: 44px; border-radius: 12px; cursor: pointer; color: var(--text);
@@ -563,6 +602,30 @@ a { color: inherit; text-decoration: none; }
 }
 .close-modal:hover { background: #e2e8f0; }
 
+.map-canvas {
+  width: 100%;
+  height: 350px;
+  border-radius: 12px;
+}
+
+.custom-map-pin-wrap {
+  background-color: #0d9488;
+  width: 32px;
+  height: 32px;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+  border: 2px solid #ffffff;
+}
+.custom-map-pin-icon {
+  transform: rotate(45deg);
+  color: #ffffff;
+  font-size: 14px;
+}
+
 .overlay { display: none; }
 @media(max-width: 1100px) {
   .consultation-layout {
@@ -591,7 +654,7 @@ a { color: inherit; text-decoration: none; }
   .message { max-width: 85%; }
 }
 </style>
-<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+<script src="https://code.jquery.com/jquery-3.6.0.min.js" nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>"></script>
 </head>
 
 <body>
@@ -607,11 +670,11 @@ a { color: inherit; text-decoration: none; }
       </div>
     </div>
 
-    <a href="inbox.php" style="display:inline-flex;align-items:center;gap:8px;color:#99f6e4;font-size:13px;font-weight:700;margin-bottom:16px;padding:0 10px;">
+    <a href="inbox.php" class="back-inbox-link">
       <i class="fa-solid fa-arrow-left"></i> Back to Inbox
     </a>
 
-    <div class="nav-label" style="margin-top:10px;">Menu</div>
+    <div class="nav-label nav-label-spaced">Menu</div>
     <nav class="nav">
       <a href="dashboard.php"><span class="nav-icon">⌂</span>Dashboard</a>
       <a href="add_meal.php"><span class="nav-icon">🍲</span>Add Meal</a>
@@ -620,13 +683,13 @@ a { color: inherit; text-decoration: none; }
     </nav>
 
     <div class="sidebar-bottom">
-      <a class="logout" href="javascript:void(0);" onclick="showLogoutModal();"><span class="nav-icon">↪</span>Logout</a>
+      <a class="logout" href="javascript:void(0);" id="logoutTriggerBtn"><span class="nav-icon">↪</span>Logout</a>
     </div>
   </aside>
 
   <main class="main">
     <header class="topbar">
-      <div style="display:flex;align-items:center;gap:12px">
+      <div class="topbar-left">
         <button class="menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-expanded="false">☰</button>
         <div class="welcome">
           <div class="eyebrow">Client Consultation</div>
@@ -658,7 +721,7 @@ a { color: inherit; text-decoration: none; }
             </div>
 
             <?php if ($has_both_messaged): ?>
-              <button type="button" onclick="showClearChatModal()" style="background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; padding: 7px 14px; border-radius: 10px; font-size: 13px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: background 0.2s;">
+              <button type="button" id="clearChatTriggerBtn" class="clear-chat-btn">
                 <i class="fa-solid fa-broom"></i> Clear Chat
               </button>
             <?php endif; ?>
@@ -668,7 +731,7 @@ a { color: inherit; text-decoration: none; }
 
           <div class="chat-input-area">
             <input type="text" id="message" placeholder="Type professional advice or reply..." autocomplete="off">
-            <button id="send"><i class="fa-solid fa-paper-plane"></i> Send</button>
+            <button type="button" id="send"><i class="fa-solid fa-paper-plane"></i> Send</button>
           </div>
         </div>
       </div>
@@ -682,7 +745,7 @@ a { color: inherit; text-decoration: none; }
           <div class="client-info-name"><?php echo htmlspecialchars($client_name); ?></div>
           <?php if (!empty($dist_label)): ?>
             <div class="client-info-distance">
-              <i class="fa-solid fa-location-dot"></i> <?php echo $dist_label; ?>
+              <i class="fa-solid fa-location-dot"></i> <?php echo htmlspecialchars($dist_label); ?>
             </div>
           <?php endif; ?>
 
@@ -697,8 +760,8 @@ a { color: inherit; text-decoration: none; }
             <div><span>Allergies:</span> <strong><?php echo htmlspecialchars($client_allergies); ?></strong></div>
           </div>
 
-          <button type="button" class="view-map-btn" onclick="openClientMap(<?php echo $client_lat; ?>, <?php echo $client_lng; ?>, '<?php echo htmlspecialchars(addslashes($client_name)); ?>', '<?php echo htmlspecialchars(addslashes($client_address)); ?>')">
-            <i class="fa-solid fa-location-dot" style="margin-right: 4px;"></i> View Location Map
+          <button type="button" class="view-map-btn" id="openMapBtn">
+            <i class="fa-solid fa-location-dot map-icon-spacing"></i> View Location Map
           </button>
         </div>
       </div>
@@ -713,7 +776,7 @@ a { color: inherit; text-decoration: none; }
     <h3>Confirm Logout</h3>
     <p>Are you sure you want to log out of your session?</p>
     <div class="logout-modal-actions">
-      <button class="btn-modal-cancel" onclick="closeLogoutModal();">Cancel</button>
+      <button type="button" class="btn-modal-cancel" data-modal-close="logout">Cancel</button>
       <a href="../auth/logout.php" class="btn-modal-logout">Yes, Logout</a>
     </div>
   </div>
@@ -722,12 +785,12 @@ a { color: inherit; text-decoration: none; }
 <!-- CLEAR CHAT CONFIRMATION MODAL -->
 <div id="clearChatModal" class="logout-modal-overlay">
   <div class="logout-modal-card">
-    <div class="logout-modal-icon" style="background: #fef2f2; color: #dc2626;">⚠️</div>
+    <div class="logout-modal-icon alert-icon-danger">⚠️</div>
     <h3>Clear Conversation</h3>
     <p>Are you sure you want to clear this entire conversation? This action cannot be undone.</p>
     <div class="logout-modal-actions">
-      <button class="btn-modal-cancel" onclick="closeClearChatModal();">Cancel</button>
-      <button class="btn-modal-delete" onclick="confirmClearChat();">Yes, Clear Chat</button>
+      <button type="button" class="btn-modal-cancel" data-modal-close="clearChat">Cancel</button>
+      <button type="button" class="btn-modal-delete" id="confirmClearChatBtn">Yes, Clear Chat</button>
     </div>
   </div>
 </div>
@@ -735,11 +798,11 @@ a { color: inherit; text-decoration: none; }
 <!-- APP ALERT CARD MODAL -->
 <div id="appAlertModal" class="logout-modal-overlay">
   <div class="logout-modal-card">
-    <div class="logout-modal-icon" id="appAlertIcon" style="background: #e6fffa; color: var(--teal);">ℹ️</div>
+    <div class="logout-modal-icon alert-icon-info" id="appAlertIcon">ℹ️</div>
     <h3 id="appAlertTitle">Notice</h3>
     <p id="appAlertMessage">Message goes here...</p>
     <div class="logout-modal-actions">
-      <button class="btn-modal-ok" onclick="closeAppAlert();">OK</button>
+      <button type="button" class="btn-modal-ok" data-modal-close="appAlert">OK</button>
     </div>
   </div>
 </div>
@@ -749,70 +812,72 @@ a { color: inherit; text-decoration: none; }
     <div class="modal-box">
         <div class="modal-header">
             <h3 id="mapModalTitle">Client Location</h3>
-            <button type="button" class="close-modal" onclick="closeClientMap()"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" class="close-modal" data-modal-close="map" aria-label="Close map modal"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div>
-            <div id="map" style="width: 100%; height: 350px; border-radius: 12px;"></div>
+            <div id="map" class="map-canvas"></div>
         </div>
     </div>
 </div>
 
 <!-- Leaflet JS -->
-<script src="https://unpkg.com/leaflet@1.9.3/dist/leaflet.js"></script>
-<script>
+<script src="https://unpkg.com/leaflet@1.9.3/dist/leaflet.js" nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>"></script>
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+const user_id = <?php echo json_encode($user_id); ?>;
+const nutri_id = <?php echo json_encode($nutri_id); ?>;
+const clientLat = <?php echo json_encode($client_lat); ?>;
+const clientLng = <?php echo json_encode($client_lng); ?>;
+const clientName = <?php echo json_encode($client_name); ?>;
+const clientAddress = <?php echo json_encode($client_address); ?>;
+const hasBothMessaged = <?php echo $has_both_messaged ? 'true' : 'false'; ?>;
+
+let clientMap = null;
+
 function showLogoutModal() {
-  document.getElementById('logoutModal').classList.add('active');
+  const modal = document.getElementById('logoutModal');
+  if (modal) modal.classList.add('active');
 }
 
 function closeLogoutModal() {
-  document.getElementById('logoutModal').classList.remove('active');
+  const modal = document.getElementById('logoutModal');
+  if (modal) modal.classList.remove('active');
 }
 
-document.getElementById('logoutModal').addEventListener('click', function(e) {
-  if (e.target === this) {
-    closeLogoutModal();
-  }
-});
-
 function showAlertCard(title, message, isError = false) {
-  document.getElementById('appAlertTitle').textContent = title;
-  document.getElementById('appAlertMessage').textContent = message;
+  const titleEl = document.getElementById('appAlertTitle');
+  const msgEl = document.getElementById('appAlertMessage');
   const iconDiv = document.getElementById('appAlertIcon');
-  if (isError) {
-    iconDiv.style.background = '#fef2f2';
-    iconDiv.style.color = '#dc2626';
-    iconDiv.innerHTML = '⚠️';
-  } else {
-    iconDiv.style.background = '#e6fffa';
-    iconDiv.style.color = 'var(--teal)';
-    iconDiv.innerHTML = '✓';
+  const modal = document.getElementById('appAlertModal');
+
+  if (titleEl) titleEl.textContent = title;
+  if (msgEl) msgEl.textContent = message;
+  if (iconDiv) {
+    iconDiv.classList.remove('alert-icon-danger', 'alert-icon-info');
+    if (isError) {
+      iconDiv.classList.add('alert-icon-danger');
+      iconDiv.textContent = '⚠️';
+    } else {
+      iconDiv.classList.add('alert-icon-info');
+      iconDiv.textContent = '✓';
+    }
   }
-  document.getElementById('appAlertModal').classList.add('active');
+  if (modal) modal.classList.add('active');
 }
 
 function closeAppAlert() {
-  document.getElementById('appAlertModal').classList.remove('active');
+  const modal = document.getElementById('appAlertModal');
+  if (modal) modal.classList.remove('active');
 }
 
-document.getElementById('appAlertModal').addEventListener('click', function(e) {
-  if (e.target === this) {
-    closeAppAlert();
-  }
-});
-
 function showClearChatModal() {
-  document.getElementById('clearChatModal').classList.add('active');
+  const modal = document.getElementById('clearChatModal');
+  if (modal) modal.classList.add('active');
 }
 
 function closeClearChatModal() {
-  document.getElementById('clearChatModal').classList.remove('active');
+  const modal = document.getElementById('clearChatModal');
+  if (modal) modal.classList.remove('active');
 }
-
-document.getElementById('clearChatModal').addEventListener('click', function(e) {
-  if (e.target === this) {
-    closeClearChatModal();
-  }
-});
 
 function confirmClearChat() {
   $.post('delete_conversation.php', {
@@ -831,17 +896,14 @@ function confirmClearChat() {
   });
 }
 
-let user_id = <?php echo json_encode($user_id); ?>;
-let nutri_id = <?php echo json_encode($nutri_id); ?>;
-
-let clientMap = null;
-
 function openClientMap(lat, lng, name, address) {
-    document.getElementById('mapModal').classList.add('active');
-    document.getElementById('mapModalTitle').innerText = `${name}'s Location`;
+    const modal = document.getElementById('mapModal');
+    const modalTitle = document.getElementById('mapModalTitle');
+    if (modal) modal.classList.add('active');
+    if (modalTitle) modalTitle.textContent = `${name}'s Location`;
     
-    let latitude = lat ? lat : 14.3498;
-    let longitude = lng ? lng : 121.0794;
+    const latitude = lat ? lat : 14.3498;
+    const longitude = lng ? lng : 121.0794;
 
     setTimeout(() => {
         if (!clientMap) {
@@ -865,32 +927,24 @@ function openClientMap(lat, lng, name, address) {
 
         const customPinIcon = L.divIcon({
             className: 'custom-map-pin',
-            html: `<div style="
-                background-color: #0d9488; 
-                width: 32px; 
-                height: 32px; 
-                border-radius: 50% 50% 50% 0; 
-                transform: rotate(-45deg); 
-                display: flex; 
-                align-items: center; 
-                justify-content: center; 
-                box-shadow: 0 4px 10px rgba(0,0,0,0.3);
-                border: 2px solid #ffffff;">
-                    <i class="fa-solid fa-user" style="transform: rotate(45deg); color: white; font-size: 14px;"></i>
-               </div>`,
+            html: `<div class="custom-map-pin-wrap"><i class="fa-solid fa-user custom-map-pin-icon"></i></div>`,
             iconSize: [32, 32],
             iconAnchor: [16, 32],
             popupAnchor: [0, -32]
         });
 
+        const safeName = $('<div>').text(name || 'Client').html();
+        const safeAddress = $('<div>').text(address || 'Address not specified').html();
+
         L.marker([latitude, longitude], { icon: customPinIcon }).addTo(clientMap)
-          .bindPopup(`<b>${name}</b><br>${address ? address : 'Address not specified'}`)
+          .bindPopup(`<b>${safeName}</b><br>${safeAddress}`)
           .openPopup();
     }, 200);
 }
 
 function closeClientMap() {
-    document.getElementById('mapModal').classList.remove('active');
+    const modal = document.getElementById('mapModal');
+    if (modal) modal.classList.remove('active');
 }
 
 function fetchMessages() {
@@ -942,7 +996,7 @@ function sendMessage() {
             if (response.trim() === 'success') {
                 $('#message').val('');
                 fetchMessages();
-                if (!<?php echo $has_both_messaged ? 'true' : 'false'; ?>) {
+                if (!hasBothMessaged) {
                     setTimeout(() => { window.location.reload(); }, 500);
                 }
             } else {
@@ -957,47 +1011,133 @@ function sendMessage() {
     }
 }
 
-$('#send').click(sendMessage);
-
-$('#message').keypress(function(e){
-    if (e.which === 13 && !e.shiftKey) {
-        e.preventDefault();
-        sendMessage();
-    }
-});
-
-// Background Heartbeat: Nagpapadala ng signal kada 1 minuto (60000ms) para manatiling 'Active'
-setInterval(function() {
-    $.post('update_activity.php', function(response) {
-        // Tahimik itong tumatakbo sa background nang walang iniistorbo sa user
+$(function() {
+  const logoutTriggerBtn = document.getElementById('logoutTriggerBtn');
+  if (logoutTriggerBtn) {
+    logoutTriggerBtn.addEventListener('click', function(e) {
+      e.preventDefault();
+      showLogoutModal();
     });
-}, 60000);
+  }
 
-setInterval(fetchMessages, 2000);
-fetchMessages();
+  const clearChatTriggerBtn = document.getElementById('clearChatTriggerBtn');
+  if (clearChatTriggerBtn) {
+    clearChatTriggerBtn.addEventListener('click', showClearChatModal);
+  }
 
-(function(){
+  const confirmClearChatBtn = document.getElementById('confirmClearChatBtn');
+  if (confirmClearChatBtn) {
+    confirmClearChatBtn.addEventListener('click', confirmClearChat);
+  }
+
+  const openMapBtn = document.getElementById('openMapBtn');
+  if (openMapBtn) {
+    openMapBtn.addEventListener('click', function() {
+      openClientMap(clientLat, clientLng, clientName, clientAddress);
+    });
+  }
+
+  document.querySelectorAll('[data-modal-close="logout"]').forEach(btn => {
+    btn.addEventListener('click', closeLogoutModal);
+  });
+
+  document.querySelectorAll('[data-modal-close="clearChat"]').forEach(btn => {
+    btn.addEventListener('click', closeClearChatModal);
+  });
+
+  document.querySelectorAll('[data-modal-close="appAlert"]').forEach(btn => {
+    btn.addEventListener('click', closeAppAlert);
+  });
+
+  document.querySelectorAll('[data-modal-close="map"]').forEach(btn => {
+    btn.addEventListener('click', closeClientMap);
+  });
+
+  const logoutModal = document.getElementById('logoutModal');
+  if (logoutModal) {
+    logoutModal.addEventListener('click', function(e) {
+      if (e.target === this) closeLogoutModal();
+    });
+  }
+
+  const clearChatModal = document.getElementById('clearChatModal');
+  if (clearChatModal) {
+    clearChatModal.addEventListener('click', function(e) {
+      if (e.target === this) closeClearChatModal();
+    });
+  }
+
+  const appAlertModal = document.getElementById('appAlertModal');
+  if (appAlertModal) {
+    appAlertModal.addEventListener('click', function(e) {
+      if (e.target === this) closeAppAlert();
+    });
+  }
+
+  const mapModal = document.getElementById('mapModal');
+  if (mapModal) {
+    mapModal.addEventListener('click', function(e) {
+      if (e.target === this) closeClientMap();
+    });
+  }
+
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+      closeLogoutModal();
+      closeClearChatModal();
+      closeAppAlert();
+      closeClientMap();
+    }
+  });
+
+  $('#send').click(sendMessage);
+
+  $('#message').keypress(function(e){
+    if (e.which === 13 && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  // Background Heartbeat: Nagpapadala ng signal kada 1 minuto (60000ms) para manatiling 'Active'
+  setInterval(function() {
+    $.post('update_activity.php', function() {
+      // Tahimik itong tumatakbo sa background nang walang iniistorbo sa user
+    });
+  }, 60000);
+
+  setInterval(fetchMessages, 2000);
+  fetchMessages();
+
   const sidebar = document.getElementById('sidebar');
   const overlay = document.getElementById('overlay');
   const menuBtn = document.getElementById('menuBtn');
 
   function setMenu(open){
+    if (!sidebar || !overlay || !menuBtn) return;
     sidebar.classList.toggle('open', open);
     overlay.classList.toggle('show', open);
     menuBtn.setAttribute('aria-expanded', String(open));
     overlay.setAttribute('aria-hidden', String(!open));
   }
 
-  menuBtn.addEventListener('click', function(){
-    setMenu(!sidebar.classList.contains('open'));
-  });
+  if (menuBtn) {
+    menuBtn.addEventListener('click', function(){
+      setMenu(!sidebar.classList.contains('open'));
+    });
+  }
 
-  overlay.addEventListener('click', function(){ setMenu(false); });
+  if (overlay) {
+    overlay.addEventListener('click', function(){ setMenu(false); });
+  }
 
   window.addEventListener('resize', function(){
     if(window.innerWidth > 720) setMenu(false);
   });
-})();
+});
 </script>
 </body>
 </html>
+```[cite: 10]
+
+Pagkatapos mong i-deploy ito, i-check sa browser Console (`F12`) na lumalabas ang chat, client info, clear chat modal, at map modal nang walang CSP errors. Aling PHP file ang gusto mong isunod pagkatapos nito?
