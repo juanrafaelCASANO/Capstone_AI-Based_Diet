@@ -1,10 +1,4 @@
 <?php
-// Bumuo ng unique CSP nonce kada request
-if (!defined('CSP_NONCE')) {
-    define('CSP_NONCE', base64_encode(random_bytes(16)));
-}
-$csp_nonce = CSP_NONCE;
-
 // Alisin ang X-Powered-By header para hindi ma-leak ang PHP/server info
 if (function_exists('header_remove')) {
     header_remove('X-Powered-By');
@@ -26,8 +20,8 @@ if (!headers_sent()) {
     header(
         "Content-Security-Policy: " .
         "default-src 'self'; " .
-        "script-src 'self' 'nonce-" . CSP_NONCE . "' https://code.jquery.com https://unpkg.com https://cdnjs.cloudflare.com; " .
-        "style-src 'self' 'nonce-" . CSP_NONCE . "' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://unpkg.com; " .
+        "script-src 'self' 'unsafe-inline' https://code.jquery.com https://unpkg.com https://cdnjs.cloudflare.com; " .
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://unpkg.com; " .
         "font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; " .
         "img-src 'self' data: blob: https://*.supabase.co https://*.maptiler.com https://*.tile.openstreetmap.org; " .
         "connect-src 'self' https://*.supabase.co https://api.maptiler.com https://cdnjs.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; " .
@@ -78,10 +72,3 @@ define('FIREBASE_APP_ID', '1:285856196933:web:4cce0bcbd56aa4c8bf762c');
 // ============================================================
 define('TEXTBEE_API_KEY', getenv('TEXTBEE_API_KEY') ?: 'txb_RzvRMjAwraDf2Eu2x1briQl88qgiNmQQ');
 ?>
-```[cite: 13]
-
-### Paalala sa Pag-apply Nito
-* Siguraduhing lagyan ng `nonce="<?= htmlspecialchars($csp_nonce, ENT_QUOTES, 'UTF-8') ?>"` ang mga inline `<style>` at `<script>` tags sa mga PHP page mo na gumagamit ng `config.php`.
-* Kung may lumang hardcoded `header("Content-Security-Policy: ...")` sa ibang PHP file gaya ng `index.php`, alisin o itugma iyon para hindi magka-conflict.
-
-Alin sa mga susunod na file (`index.php`, `login.php`, o `chat_reply.php`) ang gusto mong isunod na lagyan ng `nonce` attribute?

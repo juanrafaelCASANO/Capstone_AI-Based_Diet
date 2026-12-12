@@ -1,105 +1,151 @@
 <?php
 session_start();
-require_once '../config.php'; 
+require_once '../config.php';
 
 if (!isset($_SESSION['user_id'])) {
     header("Location: ../auth/login.php");
     exit;
 }
 
-$nutritionist_id = $_SESSION['user_id'];
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
+$user_id = $_SESSION['user_id'];
 
-// Variables for form status
 $message = "";
 $error = "";
-$show_form = false;
 
-// Handle Form Submission for Updating Profile
+$stmt = $conn->prepare("
+    SELECT
+        id,
+        fullname,
+        email,
+        phone,
+        role,
+        created_at,
+        age,
+        gender,
+        height,
+        weight,
+        goal,
+        activity,
+        diet_type,
+        allergies
+    FROM users
+    WHERE id = ?
+");
+
+$stmt->execute([$user_id]);
+$user = $stmt->fetch();
+
+if (!$user) {
+    session_destroy();
+    header("Location: ../auth/login.php?error=user_not_found");
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
-    $show_form = true; // Ipakita ang form kapag may error
-    
-    $fullname = trim($_POST['fullname'] ?? '');
-    $email = trim($_POST['email'] ?? '');
-    $phone = trim($_POST['phone'] ?? '');
-    $experience = trim($_POST['experience'] ?? '');
-    $certification = trim($_POST['certification'] ?? '');
 
-    if (empty($fullname) || empty($email)) {
-        $error = "Full Name and Email are required.";
-    } else {
-        // Logic para sa Profile Picture Upload
-        $profile_pic_query = "";
-        $params = [$fullname, $email, $phone, $experience, $certification];
+    $fullname  = trim($_POST['fullname'] ?? '');
+    $email     = trim($_POST['email'] ?? '');
+    $phone     = trim($_POST['phone'] ?? '');
+    $age       = !empty($_POST['age']) ? intval($_POST['age']) : null;
+    $gender    = !empty($_POST['gender']) ? $_POST['gender'] : null;
+    $height    = !empty($_POST['height']) ? floatval($_POST['height']) : null;
+    $weight    = !empty($_POST['weight']) ? floatval($_POST['weight']) : null;
+    $goal      = !empty($_POST['goal']) ? $_POST['goal'] : null;
+    $activity  = !empty($_POST['activity']) ? $_POST['activity'] : null;
+    $diet_type = trim($_POST['diet_type'] ?? '');
+    $allergies = trim($_POST['allergies'] ?? '');
 
-        if (isset($_FILES['profile_pic']) && $_FILES['profile_pic']['error'] === UPLOAD_ERR_OK) {
-            $allowed_exts = ['jpg', 'jpeg', 'png', 'gif'];
-            $file_name = $_FILES['profile_pic']['name'];
-            $file_tmp = $_FILES['profile_pic']['tmp_name'];
-            $file_ext = strtolower(pathinfo($file_name, PATHINFO_EXTENSION));
+    if ($fullname === '') {
+        $error = "Full name is required.";
+    } elseif ($email === '') {
+        $error = "Email is required.";
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = "Please enter a valid email address.";
+    } elseif ($phone === '') {
+        $error = "Phone number is required.";
+    } elseif ($age !== null && ($age < 1 || $age > 120)) {
+        $error = "Please enter a valid age.";
+    } elseif ($height !== null && ($height <= 0 || $height > 300)) {
+        $error = "Please enter a valid height.";
+    } elseif ($weight !== null && ($weight <= 0 || $weight > 500)) {
+        $error = "Please enter a valid weight.";
+    }
 
-            if (in_array($file_ext, $allowed_exts)) {
-                $new_file_name = 'nutri_' . $nutritionist_id . '_' . time() . '.' . $file_ext;
-                $upload_dir = '../uploads/profile_pics/';
-                
-                // Gumawa ng folder kung wala pa
-                if (!is_dir($upload_dir)) {
-                    mkdir($upload_dir, 0777, true);
-                }
+    if ($error === '') {
+        $check = $conn->prepare("
+            SELECT id
+            FROM users
+            WHERE email = ?
+            AND id != ?
+        ");
+        $check->execute([$email, $user_id]);
 
-                if (move_uploaded_file($file_tmp, $upload_dir . $new_file_name)) {
-                    $profile_pic_query = ", profile_pic = ?";
-                    $params[] = $new_file_name;
-                } else {
-                    $error = "Failed to upload image. Check folder permissions.";
-                }
-            } else {
-                $error = "Invalid file type. Only JPG, PNG, and GIF are allowed.";
-            }
-        }
-
-        if (empty($error)) {
-            $params[] = $nutritionist_id; // Para sa WHERE id = ?
-            
-            $update = $conn->prepare("UPDATE nutritionist SET fullname = ?, email = ?, phone = ?, experience = ?, certification = ? {$profile_pic_query} WHERE id = ?");
-            
-            if ($update->execute($params)) {
-                $message = "Profile updated successfully!";
-                $show_form = false; // Itago ang form kapag success
-            } else {
-                $error = "Failed to update profile in database.";
-            }
+        if ($check->rowCount() > 0) {
+            $error = "That email is already registered to another account.";
         }
     }
-}
 
-// Fetch detailed profile from nutritionist table
-$stmt = $conn->prepare("SELECT * FROM nutritionist WHERE id = ?");
-$stmt->execute([$nutritionist_id]);
-$profile = $stmt->fetch();
+    if ($error === '') {
+        $update = $conn->prepare("
+            UPDATE users SET
+                fullname = ?,
+                email = ?,
+                phone = ?,
+                age = ?,
+                gender = ?,
+                height = ?,
+                weight = ?,
+                goal = ?,
+                activity = ?,
+                diet_type = ?,
+                allergies = ?
+            WHERE id = ?
+        ");
 
-if (!$profile) {
-    die("Profile not found.");
-}
+        $updateSuccess = $update->execute([
+            $fullname,
+            $email,
+            $phone,
+            $age,
+            $gender,
+            $height,
+            $weight,
+            $goal,
+            $activity,
+            $diet_type,
+            $allergies,
+            $user_id
+        ]);
 
-// Fetch unread messages count and pending appointments count for sidebar badges
-$unread_count = 0; 
-$pending_appointments_count = 0;
-try {
-    $stmt = $conn->prepare("SELECT COUNT(*) as total FROM messages WHERE receiver_id = ? AND status = 0");
-    $stmt->execute([$nutritionist_id]);
-    $row = $stmt->fetch();
-    if ($row) {
-        $unread_count = (int)$row['total'];
+        if ($updateSuccess) {
+            $message = "Your profile has been updated successfully!";
+
+            $stmt = $conn->prepare("
+                SELECT
+                    id,
+                    fullname,
+                    email,
+                    phone,
+                    role,
+                    created_at,
+                    age,
+                    gender,
+                    height,
+                    weight,
+                    goal,
+                    activity,
+                    diet_type,
+                    allergies
+                FROM users
+                WHERE id = ?
+            ");
+            $stmt->execute([$user_id]);
+            $user = $stmt->fetch();
+        } else {
+            $error = "Something went wrong while updating your profile.";
+        }
     }
-
-    $app_count_stmt = $conn->prepare("SELECT COUNT(*) as total FROM appointments WHERE nutritionist_id = ? AND status = 'pending'");
-    $app_count_stmt->execute([$nutritionist_id]);
-    if ($app_row = $app_count_stmt->fetch()) {
-        $pending_appointments_count = (int)$app_row['total'];
-    }
-} catch (Exception $e) {
-    $unread_count = 0;
-    $pending_appointments_count = 0;
 }
 ?>
 <!DOCTYPE html>
@@ -107,108 +153,90 @@ try {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>My Profile | Nutritionist Portal</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🩺</text></svg>">
+<title>My Profile | AI-Based Diet & Nutritional Planner</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🥗</text></svg>">
+<link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
+<style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+:root{
+  --navy:#173b32;
+  --navy-2:#245848;
+  --green:#3b8f63;
+  --green-soft:#e8f5ed;
+  --cream:#f7faf6;
+  --card:#ffffff;
+  --text:#193028;
+  --muted:#6c7b75;
+  --border:#e3ebe6;
+  --shadow:0 10px 30px rgba(27,61,48,.08);
+  --radius:18px;
+  --danger:#dc2626;
+  --danger-bg:#fef2f2;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;
+  font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  background:var(--cream);
+  color:var(--text);
+}
+button,input,select,textarea,a{font:inherit}
+a{color:inherit}
 
-<style>
-:root {
-  --navy: #0f3a2e;
-  --navy-2: #165242;
-  --teal: #0d9488;
-  --teal-soft: #ccfbf1;
-  --teal-dark: #0f766e;
-  --cream: #f4fbf7;
-  --card: #ffffff;
-  --text: #112d25;
-  --muted: #5c736c;
-  --border: #dbece5;
-  --shadow: 0 10px 30px rgba(15,58,46,.08);
-  --radius: 18px;
-  --danger: #dc2626;
-  --danger-bg: #fef2f2;
-  --success: #16a34a;
-  --success-bg: #dcfce7;
-  --warning: #d97706;
-  --warning-bg: #fef3c7;
-}
+.app{min-height:100vh;display:flex}
 
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
-body {
-  margin: 0;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-  background: var(--cream);
-  color: var(--text);
+.sidebar{
+  width:260px;
+  flex:0 0 260px;
+  min-height:100vh;
+  position:sticky;
+  top:0;
+  align-self:flex-start;
+  background:linear-gradient(180deg,var(--navy),#123027);
+  color:#fff;
+  padding:24px 18px;
+  display:flex;
+  flex-direction:column;
+  transition:transform .25s ease;
+  z-index:20;
 }
-button, a { font: inherit; }
-a { color: inherit; }
+.brand{
+  display:flex;align-items:center;gap:12px;
+  padding:6px 10px 28px;
+}
+.brand-icon{
+  width:42px;height:42px;border-radius:13px;
+  display:grid;place-items:center;background:rgba(255,255,255,.12);
+  font-size:23px;
+}
+.brand strong{display:block;font-size:17px}
+.brand span{display:block;color:#b9d5ca;font-size:12px;margin-top:2px}
+.nav-label{
+  padding:0 12px 8px;color:#9fc2b4;
+  text-transform:uppercase;letter-spacing:.11em;font-size:10px;font-weight:800;
+}
+.nav{display:grid;gap:6px}
+.nav a{
+  display:flex;align-items:center;gap:12px;
+  text-decoration:none;padding:13px 12px;border-radius:12px;
+  color:#d9ebe4;font-size:14px;font-weight:650;
+  transition:background .2s,transform .2s;
+}
+.nav a:hover{background:rgba(255,255,255,.09);transform:translateX(2px)}
+.nav a.active{background:rgba(255,255,255,.14);color:#fff}
+.nav-icon{width:24px;text-align:center;font-size:17px}
 
-.app { min-height: 100vh; display: flex; }
-
-/* SIDEBAR */
-.sidebar {
-  width: 260px;
-  flex: 0 0 260px;
-  min-height: 100vh;
-  position: sticky;
-  top: 0;
-  align-self: flex-start;
-  background: linear-gradient(180deg, var(--navy), #0a2820);
-  color: #fff;
-  padding: 24px 18px;
-  display: flex;
-  flex-direction: column;
-  transition: transform .25s ease;
-  z-index: 20;
+.sidebar-bottom{margin-top:auto;border-top:1px solid rgba(255,255,255,.1);padding-top:16px}
+.sidebar-bottom a.logout{
+  display:flex;align-items:center;gap:12px;text-decoration:none;padding:13px 12px;
+  border-radius:12px;color:#f8d7da!important;font-size:14px;font-weight:650;
+  transition:background .2s,transform .2s;
 }
-.brand {
-  display: flex; align-items: center; gap: 12px;
-  padding: 6px 10px 28px;
-}
-.brand-icon {
-  width: 42px; height: 42px; border-radius: 13px;
-  display: grid; place-items: center; background: rgba(255,255,255,.12);
-  font-size: 23px;
-}
-.brand strong { display: block; font-size: 17px; letter-spacing: -.2px; }
-.brand span { display: block; color: #99f6e4; font-size: 12px; margin-top: 2px; }
-.nav-label {
-  padding: 0 12px 8px; color: #80e0d0;
-  text-transform: uppercase; letter-spacing: .11em; font-size: 10px; font-weight: 800;
-}
-.nav { display: grid; gap: 6px; }
-.nav a {
-  display: flex; align-items: center; gap: 12px;
-  text-decoration: none; padding: 13px 12px; border-radius: 12px;
-  color: #e6fffa; font-size: 14px; font-weight: 650;
-  transition: background .2s, transform .2s;
-  position: relative;
-}
-.nav a:hover { background: rgba(255,255,255,.09); transform: translateX(2px); }
-.nav a.active { background: rgba(255,255,255,.14); color: #fff; }
-.nav-icon { width: 24px; text-align: center; font-size: 17px; }
-
-.nav-badge {
-  margin-left: auto;
-  background: var(--danger);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 800;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-
-.sidebar-bottom { margin-top: auto; border-top: 1px solid rgba(255,255,255,.1); padding-top: 16px; }
-.sidebar-bottom a.logout {
-  display: flex; align-items: center; gap: 12px; text-decoration: none; padding: 13px 12px;
-  border-radius: 12px; color: #f8d7da!important; font-size: 14px; font-weight: 650;
-  transition: background .2s, transform .2s;
-}
-.sidebar-bottom a.logout:hover { background: rgba(220,53,69,.2); transform: translateX(2px); }
+.sidebar-bottom a.logout:hover{background:rgba(220,53,69,.2);transform:translateX(2px)}
 
 /* LOGOUT MODAL STYLES */
 .logout-modal-overlay {
-  position: fixed; inset: 0; background: rgba(15, 58, 46, 0.5); backdrop-filter: blur(4px);
+  position: fixed; inset: 0; background: rgba(23, 59, 50, 0.5); backdrop-filter: blur(4px);
   display: flex; align-items: center; justify-content: center; z-index: 9999;
   opacity: 0; visibility: hidden; transition: opacity 0.25s ease, visibility 0.25s ease;
 }
@@ -220,200 +248,124 @@ a { color: inherit; }
 }
 .logout-modal-overlay.active .logout-modal-card { transform: scale(1); }
 .logout-modal-icon {
-  width: 56px; height: 56px; background: #fef2f2; color: #dc2626; font-size: 26px;
+  width: 56px; height: 56px; background: #fff3f1; color: #b42318; font-size: 26px;
   border-radius: 50%; display: grid; place-items: center; margin: 0 auto 16px;
 }
-.logout-modal-card h3 { margin: 0 0 8px; font-size: 20px; font-weight: 700; color: #112d25; }
-.logout-modal-card p { margin: 0 0 24px; font-size: 14px; color: #5c736c; line-height: 1.5; }
+.logout-modal-card h3 { margin: 0 0 8px; font-size: 20px; font-weight: 700; color: var(--text); }
+.logout-modal-card p { margin: 0 0 24px; font-size: 14px; color: var(--muted); line-height: 1.5; }
 .logout-modal-actions { display: flex; gap: 12px; }
 .btn-modal-cancel {
-  flex: 1; height: 44px; background: #f4fbf7; color: #112d25; border: 1px solid #dbece5;
+  flex: 1; height: 44px; background: var(--cream); color: var(--text); border: 1px solid var(--border);
   border-radius: 12px; font-weight: 650; font-size: 14px; cursor: pointer; transition: background 0.2s;
 }
-.btn-modal-cancel:hover { background: #e6fffa; }
+.btn-modal-cancel:hover { background: var(--green-soft); }
 .btn-modal-logout {
-  flex: 1; height: 44px; background: #dc2626; color: #ffffff; border: none; border-radius: 12px;
+  flex: 1; height: 44px; background: #b42318; color: #ffffff; border: none; border-radius: 12px;
   font-weight: 650; font-size: 14px; display: inline-flex; align-items: center; justify-content: center;
   text-decoration: none; transition: background 0.2s, transform 0.2s;
 }
-.btn-modal-logout:hover { background: #b91c1c; transform: translateY(-1px); }
+.btn-modal-logout:hover { background: #901c12; transform: translateY(-1px); }
 
-/* MAIN CONTENT AREA */
-.main { min-width: 0; flex: 1; padding: 26px clamp(18px,4vw,48px) 48px; }
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 26px; }
-.menu-btn {
-  display: none; border: 1px solid var(--border); background: #fff;
-  width: 44px; height: 44px; border-radius: 12px; cursor: pointer; color: var(--text);
+.main{min-width:0;flex:1;padding:26px clamp(18px,4vw,48px) 48px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:26px}
+.topbar-left{display:flex;align-items:center;gap:12px}
+.menu-btn{
+  display:none;border:1px solid var(--border);background:#fff;
+  width:44px;height:44px;border-radius:12px;cursor:pointer;color:var(--text);
 }
-.eyebrow { font-size: 12px; font-weight: 800; color: var(--teal); text-transform: uppercase; letter-spacing: .1em; }
-.welcome h1 { font-size: clamp(25px,3vw,36px); line-height: 1.15; margin: 5px 0 0; letter-spacing: -.8px; }
-
-.profile-link {
-  display: flex; align-items: center; gap: 10px; padding: 7px 11px 7px 7px;
-  background: #fff; border: 1px solid var(--border); border-radius: 999px;
-  text-decoration: none; transition: border-color .2s, box-shadow .2s;
+.eyebrow{font-size:12px;font-weight:800;color:var(--green);text-transform:uppercase;letter-spacing:.1em}
+.welcome h1{font-size:clamp(25px,3vw,36px);line-height:1.15;margin:5px 0 0;letter-spacing:-.8px}
+.profile{
+  display:flex;align-items:center;gap:10px;padding:7px 11px 7px 7px;
+  background:#fff;border:1px solid var(--border);border-radius:999px;
 }
-.profile-link:hover { border-color: #99f6e4; box-shadow: 0 4px 12px rgba(13,148,136,.08); }
-.avatar-small { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--teal-soft); color: var(--teal-dark); font-weight: 800; overflow: hidden; }
-.avatar-small img { width: 100%; height: 100%; object-fit: cover; }
-.profile-name { font-size: 13px; font-weight: 700; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar-sm{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--green-soft);color:var(--green);font-weight:800}
+.profile-name{font-size:13px;font-weight:700;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* ALERT MESSAGES */
-.alert {
-  padding: 16px 20px; border-radius: 14px; margin-bottom: 24px; font-size: 14px;
-  font-weight: 600; display: flex; align-items: center; gap: 10px;
+.alert{
+  padding:16px 20px;border-radius:14px;margin-bottom:24px;font-size:14px;
+  font-weight:600;display:flex;align-items:center;gap:10px;
 }
-.alert-success { background: var(--success-bg); color: var(--success); border: 1px solid #bbf7d0; }
-.alert-error { background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }
+.alert-success{background:var(--green-soft);color:var(--navy);border:1px solid #cce5d6}
+.alert-error{background:var(--danger-bg);color:var(--danger);border:1px solid #f87171}
 
-/* DASHBOARD PROFILE CARDS & LAYOUT */
-.profile-grid {
-  display: grid;
-  grid-template-columns: 320px 1fr;
-  gap: 24px;
-  align-items: start;
+.profile-layout{
+  display:grid;grid-template-columns:300px minmax(0,1fr);gap:24px;align-items:start;
 }
 
-.card {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 28px;
-  box-shadow: 0 5px 18px rgba(15,58,46,.04);
+.card{
+  background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+  padding:26px;box-shadow:0 5px 18px rgba(27,61,48,.04);
+}
+.profile-card{text-align:center}
+.avatar-lg{
+  width:90px;height:90px;margin:0 auto 16px;border-radius:50%;
+  background:var(--green-soft);color:var(--green);
+  display:grid;place-items:center;font-size:36px;font-weight:800;
+  border:3px solid #fff;box-shadow:0 0 0 3px var(--green-soft);
+}
+.profile-card h2{margin:0 0 6px;font-size:20px;letter-spacing:-.4px}
+.profile-card p{margin:0 0 16px;color:var(--muted);font-size:13px;word-break:break-all}
+.badge{
+  display:inline-flex;align-items:center;gap:6px;padding:6px 14px;
+  border-radius:999px;background:var(--green-soft);color:var(--green);
+  font-size:12px;font-weight:750;
 }
 
-/* LEFT SIDEBAR HERO PROFILE */
-.profile-sidebar-card {
-  text-align: center;
-}
-.avatar-large-wrap {
-  position: relative;
-  width: 120px;
-  height: 120px;
-  margin: 0 auto 18px;
-  border-radius: 50%;
-  overflow: hidden;
-  background: var(--teal-soft);
-  display: grid;
-  place-items: center;
-  color: var(--teal-dark);
-  font-size: 40px;
-  font-weight: 800;
-  border: 4px solid #fff;
-  box-shadow: var(--shadow);
-}
-.avatar-large-wrap img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.profile-sidebar-card h2 {
-  font-size: 22px;
-  margin: 0 0 6px;
-  letter-spacing: -.5px;
+.account-summary{margin-top:20px;padding-top:20px;border-top:1px solid var(--border);text-align:left;display:grid;gap:12px}
+.summary-item span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;font-weight:700;letter-spacing:.05em}
+.summary-item strong{font-size:13px;color:var(--text)}
+
+.form-card h2{margin:0 0 6px;font-size:22px;letter-spacing:-.4px}
+.form-description{margin:0 0 24px;color:var(--muted);font-size:14px;line-height:1.5}
+.form-section{margin-bottom:28px}
+.section-title{
+  display:flex;align-items:center;gap:8px;font-size:15px;font-weight:750;
+  color:var(--navy);margin-bottom:16px;padding-bottom:8px;border-bottom:1px solid var(--border);
 }
 
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 750;
-  text-transform: capitalize;
-  margin-bottom: 20px;
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.form-group{display:flex;flex-direction:column;gap:6px}
+.form-group.full{grid-column:1 / -1}
+.form-group label{font-size:13px;font-weight:700;color:var(--text)}
+.form-group input, .form-group select, .form-group textarea{
+  width:100%;padding:11px 14px;border:1px solid var(--border);border-radius:12px;
+  background:#fff;color:var(--text);outline:none;transition:border-color .2s,box-shadow .2s;
 }
-.status-badge.active { background: var(--success-bg); color: var(--success); }
-.status-badge.inactive { background: var(--danger-bg); color: var(--danger); }
-.status-badge.pending { background: var(--warning-bg); color: var(--warning); }
-
-/* DETAILS DATA GRID */
-.details-header {
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 16px;
-  margin-bottom: 22px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.details-header h3 { margin: 0; font-size: 20px; }
-
-.info-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
+.form-group textarea{resize:vertical;min-height:90px}
+.form-group input:focus, .form-group select:focus, .form-group textarea:focus{
+  border-color:var(--green);box-shadow:0 0 0 3px rgba(59,143,99,.15);
 }
 
-.info-item {
-  background: var(--cream);
-  padding: 16px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
+.form-actions{display:flex;justify-content:flex-end;padding-top:12px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  min-height:46px;padding:0 22px;border-radius:12px;border:1px solid transparent;
+  text-decoration:none;font-weight:750;font-size:14px;cursor:pointer;
+  transition:transform .2s,box-shadow .2s,background .2s;
 }
-.info-item label {
-  display: block;
-  font-size: 11px;
-  font-weight: 800;
-  text-transform: uppercase;
-  color: var(--muted);
-  letter-spacing: .05em;
-  margin-bottom: 6px;
-}
-.info-item div {
-  font-size: 15px;
-  font-weight: 650;
-  color: var(--text);
-  word-break: break-word;
-}
+.btn:hover{transform:translateY(-1px)}
+.btn-primary{background:var(--green);color:#fff;box-shadow:0 8px 18px rgba(59,143,99,.2)}
 
-/* FORM GRID */
-.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.form-group { display: flex; flex-direction: column; gap: 6px; }
-.form-group.full { grid-column: 1 / -1; }
-.form-group label { font-size: 13px; font-weight: 700; color: var(--text); }
-.form-group input {
-  width: 100%; padding: 11px 14px; border: 1px solid var(--border); border-radius: 12px;
-  background: #fff; color: var(--text); outline: none; transition: border-color .2s, box-shadow .2s;
+.overlay{display:none}
+@media(max-width:900px){
+  .sidebar{width:240px;flex-basis:240px}
+  .profile-layout{grid-template-columns:1fr}
 }
-.form-group input[type="file"] { padding: 8px 14px; background: var(--cream); cursor: pointer; }
-.form-group input:focus {
-  border-color: var(--teal); box-shadow: 0 0 0 3px rgba(13,148,136,.15);
-}
-.file-hint { font-size: 11px; color: var(--muted); margin-top: 2px; }
-
-.btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  min-height: 46px; padding: 0 20px; border-radius: 12px; border: 1px solid transparent;
-  text-decoration: none; font-weight: 750; font-size: 14px; cursor: pointer;
-  transition: transform .2s, box-shadow .2s, background .2s;
-  width: 100%;
-}
-.btn:hover { transform: translateY(-1px); }
-.btn-primary { background: var(--teal); color: #fff; box-shadow: 0 8px 18px rgba(13,148,136,.25); }
-
-/* RESPONSIVE MEDIA QUERIES */
-.overlay { display: none; }
-@media(max-width: 900px) {
-  .sidebar { width: 240px; flex-basis: 240px; }
-  .profile-grid { grid-template-columns: 1fr; }
-}
-@media(max-width: 720px) {
-  .app { display: block; }
-  .sidebar {
-    position: fixed; left: 0; top: 0; bottom: 0; min-height: 100vh;
-    transform: translateX(-105%); box-shadow: 20px 0 40px rgba(0,0,0,.16);
+@media(max-width:720px){
+  .app{display:block}
+  .sidebar{
+    position:fixed;left:0;top:0;bottom:0;min-height:100vh;
+    transform:translateX(-105%);box-shadow:20px 0 40px rgba(0,0,0,.16);
   }
-  .sidebar.open { transform: translateX(0); }
-  .overlay {
-    position: fixed; inset: 0; background: rgba(10,40,32,.42); z-index: 15;
-  }
-  .overlay.show { display: block; }
-  .main { padding: 17px 15px 35px; }
-  .menu-btn { display: grid; place-items: center; }
-  .topbar { align-items: center; margin-bottom: 20px; }
-  .profile-name { display: none; }
-  .info-grid, .form-grid { grid-template-columns: 1fr; }
+  .sidebar.open{transform:translateX(0)}
+  .overlay{position:fixed;inset:0;background:rgba(12,28,22,.42);z-index:15}
+  .overlay.show{display:block}
+  .main{padding:17px 15px 35px}
+  .menu-btn{display:grid;place-items:center}
+  .topbar{align-items:center;margin-bottom:20px}
+  .profile-name{display:none}
+  .form-grid{grid-template-columns:1fr}
 }
 </style>
 </head>
@@ -422,60 +374,44 @@ a { color: inherit; }
 <div class="app">
   <div class="overlay" id="overlay" aria-hidden="true"></div>
 
-  <!-- SIDEBAR NAVIGATION -->
   <aside class="sidebar" id="sidebar" aria-label="Main navigation">
     <div class="brand">
-      <div class="brand-icon">🩺</div>
+      <div class="brand-icon">🥗</div>
       <div>
-        <strong>NutriPanel</strong>
-        <span>Nutritionist portal</span>
+        <strong>AI Diet Planner</strong>
+        <span>Personal nutrition assistant</span>
       </div>
     </div>
 
     <div class="nav-label">Menu</div>
     <nav class="nav">
       <a href="dashboard.php"><span class="nav-icon">⌂</span>Dashboard</a>
+      <a href="generate_weekly.php"><span class="nav-icon">▦</span>Weekly Meal Plan</a>
       <a href="leaderboard.php"><span class="nav-icon">🏆</span>Leaderboard</a>
-      <a href="appointments.php">
-        <span class="nav-icon">📅</span>Appointments
-        <?php if(isset($pending_appointments_count) && $pending_appointments_count > 0): ?>
-          <span class="nav-badge"><?php echo $pending_appointments_count; ?></span>
-        <?php endif; ?>
-      </a>
-      <a href="add_meal.php"><span class="nav-icon">🍲</span>Add Meal</a>
-      <a href="inbox.php">
-        <span class="nav-icon">📥</span>Inbox
-        <?php if(isset($unread_count) && $unread_count > 0): ?>
-          <span class="nav-badge"><?php echo $unread_count; ?></span>
-        <?php endif; ?>
-      </a>
-      <a href="profile.php" class="active"><span class="nav-icon">👤</span>My Profile</a>
+      <a href="user_inbox.php"><span class="nav-icon">📥</span>Inbox</a>
+      <a class="active" href="profile.php"><span class="nav-icon">👤</span>My Profile</a>
     </nav>
+
     <div class="sidebar-bottom">
-      <a class="logout" href="javascript:void(0);" onclick="showLogoutModal();"><span class="nav-icon">↪</span>Logout</a>
+      <a class="logout" href="javascript:void(0);" id="logoutTriggerBtn"><span class="nav-icon">↪</span>Logout</a>
     </div>
   </aside>
 
-  <!-- MAIN CONTENT -->
   <main class="main">
     <header class="topbar">
-      <div style="display:flex;align-items:center;gap:12px">
+      <div class="topbar-left">
         <button class="menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-expanded="false">☰</button>
         <div class="welcome">
           <div class="eyebrow">Account Settings</div>
-          <h1>My Profile</h1>
+          <h1>My Profile 👤</h1>
         </div>
       </div>
-      <a class="profile-link" href="profile.php" title="View Profile">
-        <div class="avatar-small">
-          <?php if (!empty($profile['profile_pic']) && file_exists('../uploads/profile_pics/' . $profile['profile_pic'])): ?>
-            <img src="../uploads/profile_pics/<?= htmlspecialchars($profile['profile_pic']); ?>" alt="Profile">
-          <?php else: ?>
-            <?php echo htmlspecialchars(strtoupper(substr($profile['fullname'] ?? 'N', 0, 1))); ?>
-          <?php endif; ?>
+      <div class="profile" title="Signed-in user">
+        <div class="avatar-sm">
+          <?php echo htmlspecialchars(strtoupper(substr($user['fullname'] ?? 'U', 0, 1))); ?>
         </div>
-        <span class="profile-name"><?php echo htmlspecialchars($profile['fullname'] ?? 'Nutritionist'); ?></span>
-      </a>
+        <span class="profile-name"><?php echo htmlspecialchars($user['fullname']); ?></span>
+      </div>
     </header>
 
     <?php if ($message): ?>
@@ -492,117 +428,117 @@ a { color: inherit; }
       </div>
     <?php endif; ?>
 
-    <!-- INTERACTIVE PROFILE GRID -->
-    <div class="profile-grid">
-      <!-- LEFT PROFILE SUMMARY CARD -->
-      <div class="card profile-sidebar-card">
-        <div class="avatar-large-wrap">
-          <?php if (!empty($profile['profile_pic']) && file_exists('../uploads/profile_pics/' . $profile['profile_pic'])): ?>
-            <img src="../uploads/profile_pics/<?= htmlspecialchars($profile['profile_pic']); ?>" alt="Profile Picture">
-          <?php else: ?>
-            <?= htmlspecialchars(strtoupper(substr($profile['fullname'] ?? 'N', 0, 1))); ?>
-          <?php endif; ?>
+    <div class="profile-layout">
+      <aside class="card profile-card">
+        <div class="avatar-lg">
+          <?php echo htmlspecialchars(strtoupper(substr($user['fullname'] ?? 'U', 0, 1))); ?>
         </div>
-        <h2><?= htmlspecialchars($profile['fullname']); ?></h2>
-        
-        <?php 
-          $status = strtolower($profile['status'] ?? 'active'); 
-          $status_class = ($status === 'active') ? 'active' : (($status === 'inactive') ? 'inactive' : 'pending');
-        ?>
-        <div class="status-badge <?= $status_class; ?>">
-          <span><?= ($status === 'active') ? '●' : '○'; ?></span>
-          <?= ucfirst($status); ?>
-        </div>
+        <h2><?php echo htmlspecialchars($user['fullname'] ?? 'User'); ?></h2>
+        <p><?php echo htmlspecialchars($user['email'] ?? ''); ?></p>
+        <span class="badge">● Active Account</span>
 
-        <button id="editProfileBtn" class="btn btn-primary">✏️ Edit Profile Details</button>
-      </div>
-
-      <!-- RIGHT DETAILS CARD (READ-ONLY) -->
-      <div class="card" id="readOnlyProfile" style="display: <?= $show_form ? 'none' : 'block' ?>;">
-        <div class="details-header">
-          <h3>Practitioner Information</h3>
-        </div>
-
-        <div class="info-grid">
-          <div class="info-item">
-            <label>Full Name</label>
-            <div><?= htmlspecialchars($profile['fullname']); ?></div>
+        <div class="account-summary">
+          <div class="summary-item">
+            <span>User ID</span>
+            <strong>#<?php echo htmlspecialchars($user['id']); ?></strong>
           </div>
-
-          <div class="info-item">
-            <label>Email Address</label>
-            <div><?= htmlspecialchars($profile['email']); ?></div>
+          <div class="summary-item">
+            <span>Account Role</span>
+            <strong><?php echo htmlspecialchars(ucfirst($user['role'] ?? 'User')); ?></strong>
           </div>
-
-          <div class="info-item">
-            <label>Phone Number</label>
-            <div><?= htmlspecialchars($profile['phone'] ?? 'N/A'); ?></div>
-          </div>
-
-          <div class="info-item">
-            <label>Years of Experience</label>
-            <div><?= htmlspecialchars($profile['experience'] ?? 'N/A'); ?></div>
-          </div>
-
-          <div class="info-item" style="grid-column: 1 / -1;">
-            <label>Certification / License</label>
-            <div><?= htmlspecialchars($profile['certification'] ?? 'N/A'); ?></div>
-          </div>
-
-          <div class="info-item" style="grid-column: 1 / -1;">
-            <label>Member Since</label>
-            <div><?= isset($profile['created_at']) ? date("F d, Y", strtotime($profile['created_at'])) : 'N/A'; ?></div>
+          <div class="summary-item">
+            <span>Member Since</span>
+            <strong><?php echo htmlspecialchars($user['created_at'] ?? 'N/A'); ?></strong>
           </div>
         </div>
-      </div>
+      </aside>
 
-      <!-- RIGHT DETAILS CARD (EDIT FORM) -->
-      <div class="card" id="editProfileForm" style="display: <?= $show_form ? 'block' : 'none' ?>;">
-        <div class="details-header">
-          <h3>Edit Practitioner Information</h3>
-        </div>
+      <section class="card form-card">
+        <h2>Edit Account & Nutrition Info</h2>
+        <p class="form-description">Keep your profile details updated to generate accurate meal suggestions tailored to your health goals.</p>
 
-        <form method="POST" action="profile.php" enctype="multipart/form-data">
-          <div class="form-grid">
-            <div class="form-group full">
-              <label>Full Name</label>
-              <input type="text" name="fullname" value="<?= htmlspecialchars($profile['fullname']); ?>" required>
-            </div>
-            
-            <div class="form-group">
-              <label>Email Address</label>
-              <input type="email" name="email" value="<?= htmlspecialchars($profile['email']); ?>" required>
-            </div>
-
-            <div class="form-group">
-              <label>Phone Number</label>
-              <input type="text" name="phone" value="<?= htmlspecialchars($profile['phone'] ?? ''); ?>">
-            </div>
-
-            <div class="form-group">
-              <label>Years of Experience</label>
-              <input type="text" name="experience" placeholder="e.g. 5 Years" value="<?= htmlspecialchars($profile['experience'] ?? ''); ?>">
-            </div>
-
-            <div class="form-group">
-              <label>Certification / License</label>
-              <input type="text" name="certification" placeholder="e.g. RND, Sports Nutritionist" value="<?= htmlspecialchars($profile['certification'] ?? ''); ?>">
-            </div>
-
-            <div class="form-group full">
-              <label>Profile Picture</label>
-              <input type="file" name="profile_pic" accept="image/png, image/jpeg, image/jpg, image/gif">
-              <span class="file-hint">Leave blank if you do not want to change the current photo.</span>
+        <form method="POST" action="profile.php">
+          <div class="form-section">
+            <div class="section-title">👤 Personal Information</div>
+            <div class="form-grid">
+              <div class="form-group full">
+                <label for="fullname">Full Name</label>
+                <input type="text" id="fullname" name="fullname" value="<?php echo htmlspecialchars($user['fullname'] ?? ''); ?>" required>
+              </div>
+              <div class="form-group">
+                <label for="email">Email Address</label>
+                <input type="email" id="email" name="email" value="<?php echo htmlspecialchars($user['email'] ?? ''); ?>" required>
+              </div>
+              <div class="form-group">
+                <label for="phone">Phone Number</label>
+                <input type="text" id="phone" name="phone" maxlength="15" value="<?php echo htmlspecialchars($user['phone'] ?? ''); ?>" required>
+              </div>
+              <div class="form-group">
+                <label for="age">Age</label>
+                <input type="number" id="age" name="age" min="1" max="120" value="<?php echo htmlspecialchars($user['age'] ?? ''); ?>">
+              </div>
+              <div class="form-group">
+                <label for="gender">Gender</label>
+                <select id="gender" name="gender">
+                  <option value="">Select Gender</option>
+                  <option value="male" <?php if (($user['gender'] ?? '') === 'male') echo 'selected'; ?>>Male</option>
+                  <option value="female" <?php if (($user['gender'] ?? '') === 'female') echo 'selected'; ?>>Female</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          <div style="display: flex; gap: 12px; margin-top: 24px;">
-            <button type="submit" name="update_profile" class="btn btn-primary" style="flex: 1;">💾 Save Changes</button>
-            <button type="button" id="cancelEditBtn" class="btn" style="flex: 1; background: #f4fbf7; color: #112d25; border: 1px solid #dbece5;">Cancel</button>
+          <div class="form-section">
+            <div class="section-title">⚖️ Body Information</div>
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="height">Height (cm)</label>
+                <input type="number" id="height" name="height" step="0.01" min="1" max="300" placeholder="e.g. 170" value="<?php echo htmlspecialchars($user['height'] ?? ''); ?>">
+              </div>
+              <div class="form-group">
+                <label for="weight">Weight (kg)</label>
+                <input type="number" id="weight" name="weight" step="0.01" min="1" max="500" placeholder="e.g. 70" value="<?php echo htmlspecialchars($user['weight'] ?? ''); ?>">
+              </div>
+            </div>
+          </div>
+
+          <div class="form-section">
+            <div class="section-title">🥗 Nutrition Preferences</div>
+            <div class="form-grid">
+              <div class="form-group">
+                <label for="goal">Nutrition Goal</label>
+                <select id="goal" name="goal">
+                  <option value="">Select Goal</option>
+                  <option value="lose" <?php if (($user['goal'] ?? '') === 'lose') echo 'selected'; ?>>Lose Weight</option>
+                  <option value="maintain" <?php if (($user['goal'] ?? '') === 'maintain') echo 'selected'; ?>>Maintain Weight</option>
+                  <option value="gain" <?php if (($user['goal'] ?? '') === 'gain') echo 'selected'; ?>>Gain Weight</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="activity">Activity Level</label>
+                <select id="activity" name="activity">
+                  <option value="">Select Activity</option>
+                  <option value="low" <?php if (($user['activity'] ?? '') === 'low') echo 'selected'; ?>>Low</option>
+                  <option value="moderate" <?php if (($user['activity'] ?? '') === 'moderate') echo 'selected'; ?>>Moderate</option>
+                  <option value="high" <?php if (($user['activity'] ?? '') === 'high') echo 'selected'; ?>>High</option>
+                </select>
+              </div>
+              <div class="form-group full">
+                <label for="diet_type">Diet Type</label>
+                <input type="text" id="diet_type" name="diet_type" maxlength="50" placeholder="e.g. Filipino, Vegetarian, Low Carb" value="<?php echo htmlspecialchars($user['diet_type'] ?? ''); ?>">
+              </div>
+              <div class="form-group full">
+                <label for="allergies">Food Allergies / Intolerances</label>
+                <textarea id="allergies" name="allergies" placeholder="e.g. Peanuts, Shrimp, Dairy. Type 'None' if applicable."><?php echo htmlspecialchars($user['allergies'] ?? ''); ?></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" name="update_profile" class="btn btn-primary">💾 Save Changes</button>
           </div>
         </form>
-      </div>
-
+      </section>
     </div>
   </main>
 </div>
@@ -614,38 +550,52 @@ a { color: inherit; }
     <h3>Confirm Logout</h3>
     <p>Are you sure you want to log out of your session?</p>
     <div class="logout-modal-actions">
-      <button class="btn-modal-cancel" onclick="closeLogoutModal();">Cancel</button>
+      <button type="button" class="btn-modal-cancel" data-logout-action="close">Cancel</button>
       <a href="../auth/logout.php" class="btn-modal-logout">Yes, Logout</a>
     </div>
   </div>
 </div>
 
-<script>
-document.getElementById('editProfileBtn').addEventListener('click', function() {
-    document.getElementById('readOnlyProfile').style.display = 'none';
-    document.getElementById('editProfileForm').style.display = 'block';
-});
-
-document.getElementById('cancelEditBtn').addEventListener('click', function() {
-    document.getElementById('editProfileForm').style.display = 'none';
-    document.getElementById('readOnlyProfile').style.display = 'block';
-});
-
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
 function showLogoutModal() {
-  document.getElementById('logoutModal').classList.add('active');
+  const modal = document.getElementById('logoutModal');
+  if (modal) modal.classList.add('active');
 }
 
 function closeLogoutModal() {
-  document.getElementById('logoutModal').classList.remove('active');
+  const modal = document.getElementById('logoutModal');
+  if (modal) modal.classList.remove('active');
 }
 
-document.getElementById('logoutModal').addEventListener('click', function(e) {
-  if (e.target === this) {
-    closeLogoutModal();
-  }
-});
+document.addEventListener('DOMContentLoaded', function(){
+  const logoutModal = document.getElementById('logoutModal');
+  const logoutTriggerBtn = document.getElementById('logoutTriggerBtn');
 
-(function(){
+  if (logoutTriggerBtn) {
+    logoutTriggerBtn.addEventListener('click', function(e) {
+      e.preventDefault();
+      showLogoutModal();
+    });
+  }
+
+  document.querySelectorAll('[data-logout-action="close"]').forEach(function(btn) {
+    btn.addEventListener('click', closeLogoutModal);
+  });
+
+  if (logoutModal) {
+    logoutModal.addEventListener('click', function(e) {
+      if (e.target === this) {
+        closeLogoutModal();
+      }
+    });
+  }
+
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+      closeLogoutModal();
+    }
+  });
+
   const sidebar = document.getElementById('sidebar');
   const overlay = document.getElementById('overlay');
   const menuBtn = document.getElementById('menuBtn');
@@ -672,7 +622,10 @@ document.getElementById('logoutModal').addEventListener('click', function(e) {
   window.addEventListener('resize', function(){
     if(window.innerWidth > 720) setMenu(false);
   });
-})();
+});
 </script>
 </body>
 </html>
+```[cite: 6, 11]
+
+Aling PHP file ang gusto mong isunod pagkatapos ng `profile.php`?
