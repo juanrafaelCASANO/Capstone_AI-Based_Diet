@@ -2,7 +2,8 @@
 require_once 'config.php'; 
 header("X-Frame-Options: SAMEORIGIN");
 header("X-Content-Type-Options: nosniff");
-header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: https:;");
+
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
 
 // Fetch available nutritionists using PDO
 $sql = "SELECT id, fullname, certification, experience, profile_pic FROM nutritionist WHERE status = 'active' OR status = 'approved' OR status IS NULL LIMIT 10";
@@ -29,7 +30,7 @@ function getInitials($name) {
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
 
-    <style>
+    <style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
         :root{
             --bg:#f5f8f6;
             --surface:#ffffff;
@@ -412,6 +413,9 @@ function getInitials($name) {
             color: var(--muted);
             line-height: 1.45;
         }
+        .terms-label-clickable {
+            cursor: pointer;
+        }
         .terms-link-btn {
             background: none;
             border: none;
@@ -549,6 +553,14 @@ function getInitials($name) {
             display: flex;
             justify-content: flex-end;
             gap: 10px;
+        }
+        .modal-btn-close {
+            min-height: 40px;
+            padding: 0 16px;
+        }
+        .modal-btn-agree {
+            min-height: 40px;
+            padding: 0 18px;
         }
 
         @keyframes float{50%{transform:translateY(-10px)}}
@@ -901,10 +913,10 @@ function getInitials($name) {
                             <div class="terms-group">
                                 <input type="checkbox" id="terms" name="terms_accepted" required>
                                 <span class="terms-text">
-                                    <label for="terms" style="cursor:pointer;">I agree to the</label>
-                                    <button type="button" class="terms-link-btn" onclick="openLegalModal('terms')">Terms of Service</button>
+                                    <label for="terms" class="terms-label-clickable">I agree to the</label>
+                                    <button type="button" class="terms-link-btn" data-legal-tab="terms">Terms of Service</button>
                                     <span>and</span>
-                                    <button type="button" class="terms-link-btn" onclick="openLegalModal('privacy')">Privacy Policy</button>.
+                                    <button type="button" class="terms-link-btn" data-legal-tab="privacy">Privacy Policy</button>.
                                 </span>
                             </div>
 
@@ -1016,24 +1028,24 @@ function getInitials($name) {
         <div class="legal-modal-card">
             <div class="legal-modal-header">
                 <h3 id="legalModalTitle">Terms of Service</h3>
-                <button type="button" class="legal-close-btn" onclick="closeLegalModal()" aria-label="Close modal">&times;</button>
+                <button type="button" class="legal-close-btn" data-legal-action="close" aria-label="Close modal">&times;</button>
             </div>
 
             <div class="legal-tabs">
-                <button type="button" class="legal-tab-btn active" id="tabTermsBtn" onclick="switchLegalTab('terms')">Terms of Service</button>
-                <button type="button" class="legal-tab-btn" id="tabPrivacyBtn" onclick="switchLegalTab('privacy')">Privacy Policy</button>
+                <button type="button" class="legal-tab-btn active" id="tabTermsBtn" data-legal-tab="terms">Terms of Service</button>
+                <button type="button" class="legal-tab-btn" id="tabPrivacyBtn" data-legal-tab="privacy">Privacy Policy</button>
             </div>
 
             <div class="legal-modal-body" id="legalModalBody"></div>
 
             <div class="legal-modal-footer">
-                <button type="button" class="btn-outline" style="min-height:40px;padding:0 16px;" onclick="closeLegalModal()">Close</button>
-                <button type="button" class="btn-primary" style="min-height:40px;padding:0 18px;" onclick="acceptLegalTerms()">Agree &amp; Check Box</button>
+                <button type="button" class="btn-outline modal-btn-close" data-legal-action="close">Close</button>
+                <button type="button" class="btn-primary modal-btn-agree" data-legal-action="agree">Agree &amp; Check Box</button>
             </div>
         </div>
     </div>
 
-<script>
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
 const LEGAL_CONTENT = {
     terms: `
         <h4>1. Acceptance of Terms</h4>
@@ -1097,6 +1109,21 @@ function acceptLegalTerms() {
     const passwordInput = document.getElementById('password');
     const togglePasswordIcon = document.getElementById('togglePasswordIcon');
     const legalModal = document.getElementById('legalModal');
+
+    // Legal modal triggers without inline onclick attributes
+    document.querySelectorAll('[data-legal-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            openLegalModal(btn.getAttribute('data-legal-tab') || 'terms');
+        });
+    });
+
+    document.querySelectorAll('[data-legal-action="close"]').forEach(btn => {
+        btn.addEventListener('click', closeLegalModal);
+    });
+
+    document.querySelectorAll('[data-legal-action="agree"]').forEach(btn => {
+        btn.addEventListener('click', acceptLegalTerms);
+    });
 
     // Password show/hide toggle
     if (togglePasswordBtn && passwordInput && togglePasswordIcon) {
@@ -1230,3 +1257,6 @@ function acceptLegalTerms() {
 </script>
 </body>
 </html>
+```[cite: 11]
+
+Pagkatapos mong i-deploy ito kasama ang bagong `config.php`, i-test sa browser (`F12` → **Console**) na gumagana ang login form, show/hide password, at Terms/Privacy modal nang walang CSP errors bago mag-scan ulit sa ZAP.
