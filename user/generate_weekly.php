@@ -24,6 +24,67 @@ if (!isset($_SESSION['user_id'])) {
 
 $user_id = $_SESSION['user_id'];
 
+function computeBmiProfile($heightCm, $weightKg) {
+    $h = (float)$heightCm;
+    $w = (float)$weightKg;
+    if ($h <= 0 || $w <= 0) {
+        return [
+            'has_metrics' => false,
+            'bmi' => null,
+            'bmi_display' => 'N/A',
+            'category' => 'Normal Weight',
+            'badge_class' => 'bmi-neutral',
+            'recommended_goal' => 'Maintain Weight',
+            'note' => 'Set height and weight in My Profile for BMI-based goal calculation.'
+        ];
+    }
+
+    $heightM = $h / 100.0;
+    $bmi = round($w / ($heightM * $heightM), 1);
+
+    if ($bmi < 18.5) {
+        return [
+            'has_metrics' => true,
+            'bmi' => $bmi,
+            'bmi_display' => number_format($bmi, 1, '.', ''),
+            'category' => 'Underweight',
+            'badge_class' => 'bmi-warn',
+            'recommended_goal' => 'Gain Weight',
+            'note' => 'BMI < 18.5 (Underweight): Goal automatically set to Gain Weight.'
+        ];
+    } elseif ($bmi < 25.0) {
+        return [
+            'has_metrics' => true,
+            'bmi' => $bmi,
+            'bmi_display' => number_format($bmi, 1, '.', ''),
+            'category' => 'Normal Weight',
+            'badge_class' => 'bmi-good',
+            'recommended_goal' => 'Maintain Weight',
+            'note' => 'BMI 18.5–24.9 (Normal Weight): Goal automatically set to Maintain Weight.'
+        ];
+    } elseif ($bmi < 30.0) {
+        return [
+            'has_metrics' => true,
+            'bmi' => $bmi,
+            'bmi_display' => number_format($bmi, 1, '.', ''),
+            'category' => 'Overweight',
+            'badge_class' => 'bmi-warn',
+            'recommended_goal' => 'Lose Weight',
+            'note' => 'BMI 25.0–29.9 (Overweight): Goal automatically set to Lose Weight.'
+        ];
+    } else {
+        return [
+            'has_metrics' => true,
+            'bmi' => $bmi,
+            'bmi_display' => number_format($bmi, 1, '.', ''),
+            'category' => 'Obese',
+            'badge_class' => 'bmi-alert',
+            'recommended_goal' => 'Lose Weight',
+            'note' => 'BMI >= 30.0 (Obese): Goal automatically set to Lose Weight.'
+        ];
+    }
+}
+
 /* =========================================================
    OPENAI AI CLASS (Meal, Alternatives & Cooking Instructions)
 ========================================================= */
@@ -52,6 +113,8 @@ class NutriAI {
         $activityLevel = $formData['activityLevel'] ?? 'Moderate';
         $goal = $formData['goal'] ?? 'Maintain Weight';
         $dietType = $formData['dietType'] ?? 'Balanced';
+        $bmiVal = $formData['bmi'] ?? 'N/A';
+        $bmiCat = $formData['bmi_category'] ?? 'Normal Weight';
 
         $systemPrompt = "You are a professional Nutritionist AI. Generate a complete {$numDays}-DAY meal plan. Return ONLY a valid JSON object. $allergyContext "
                       . "Structure: { \"summary\": { \"total_avg_calories\": number, \"primary_focus\": string }, "
@@ -62,7 +125,7 @@ class NutriAI {
                       . "\"instructions\": [\"Step 1 clear cooking/preparation instruction\", \"Step 2...\"] } ] } ] } "
                       . "CRITICAL: Make sure 'day_number' increments sequentially from 1 up to {$numDays} without repeating day numbers. Use simple, standard basic food nouns in 'ingredient_items.name' so they match USDA Foundation foods, and write clear step-by-step cooking instructions using those ingredients.";
 
-        $userQuery = "User: {$formData['age']}yo, {$formData['weight']}kg, {$formData['height']}cm. Goal: {$goal}. Diet: {$dietType}. Activity: {$activityLevel}. Allergies: {$allergies}. Generate for exactly {$numDays} days with unique and correct day numbers, clean USDA-friendly ingredient names, and accurate cooking steps.";
+        $userQuery = "User: {$formData['age']}yo, {$formData['weight']}kg, {$formData['height']}cm, BMI {$bmiVal} ({$bmiCat}). Goal: {$goal}. Diet: {$dietType}. Activity: {$activityLevel}. Allergies: {$allergies}. Generate for exactly {$numDays} days with unique and correct day numbers, clean USDA-friendly ingredient names, and accurate cooking steps.";
 
         $result = $this->fetchFromChat($systemPrompt, $userQuery, $cleanKey);
 
@@ -308,15 +371,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 exit;
             }
 
-            $clientStmt = $conn->prepare("SELECT fullname, age, height, weight, goal, activity, diet_type, allergies FROM users WHERE id = ?");
+            $clientStmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
             $clientStmt->execute([$user_id]);
-            $clientData = $clientStmt->fetch(PDO::FETCH_ASSOC);
+            $clientData = $clientStmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
-            $cWeight  = $clientData['weight'] ?? '---';
-            $cHeight  = $clientData['height'] ?? '---';
-            $cAge     = $clientData['age'] ?? '---';
-            $rawGoal  = trim($clientData['goal'] ?? 'Maintain Weight');
-            $cGoal    = (stripos($rawGoal, 'lose') !== false) ? 'Lose Weight' : ((stripos($rawGoal, 'gain') !== false) ? 'Gain Weight' : ((stripos($rawGoal, 'muscle') !== false) ? 'Muscle Building' : 'Maintain Weight'));
+            $rawWeight = $clientData['weight'] ?? ($clientData['weight_kg'] ?? null);
+            $rawHeight = $clientData['height'] ?? ($clientData['height_cm'] ?? null);
+
+            $cWeight  = ($rawWeight !== null && $rawWeight !== '' && (float)$rawWeight > 0) ? (float)$rawWeight : null;
+            $cHeight  = ($rawHeight !== null && $rawHeight !== '' && (float)$rawHeight > 0) ? (float)$rawHeight : null;
+            $cBmiInfo = computeBmiProfile($cHeight, $cWeight);
+
+            $cWeightText = $cWeight !== null ? (rtrim(rtrim(number_format($cWeight, 2, '.', ''), '0'), '.') . 'kg') : '---';
+            $cHeightText = $cHeight !== null ? (rtrim(rtrim(number_format($cHeight, 2, '.', ''), '0'), '.') . 'cm') : '---';
+            $cBmiText = $cBmiInfo['has_metrics'] ? ($cBmiInfo['bmi_display'] . ' (' . $cBmiInfo['category'] . ')') : '---';
+
+            $cAge     = !empty($clientData['age']) ? $clientData['age'] : '---';
+            $cGoal    = $cBmiInfo['has_metrics'] ? $cBmiInfo['recommended_goal'] : 'Maintain Weight';
             $cActivity = $clientData['activity'] ?? 'Moderate';
             $cDiet    = $clientData['diet_type'] ?? 'Balanced';
             $rawAllergy = trim($clientData['allergies'] ?? '');
@@ -333,10 +404,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $summaryHtml .= '<div style="background: #f4f8f5; border: 1px solid #d5e5dc; border-radius: 10px; padding: 10px; margin-bottom: 12px; font-size: 11px; color: #245848;">';
             $summaryHtml .= '<div style="font-weight: 700; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.05em; color: #173b32;">👤 Client Body Profile & Goals:</div>';
             $summaryHtml .= '<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;">';
-            $summaryHtml .= '<div><b>Age/Wt/Ht:</b> ' . $cAge . 'yo | ' . $cWeight . 'kg | ' . $cHeight . 'cm</div>';
+            $summaryHtml .= '<div><b>Age/Wt/Ht:</b> ' . htmlspecialchars((string)$cAge) . 'yo | ' . htmlspecialchars($cWeightText) . ' | ' . htmlspecialchars($cHeightText) . '</div>';
+            $summaryHtml .= '<div><b>BMI:</b> ' . htmlspecialchars($cBmiText) . '</div>';
             $summaryHtml .= '<div><b>Goal:</b> ' . htmlspecialchars($cGoal) . '</div>';
             $summaryHtml .= '<div><b>Activity:</b> ' . htmlspecialchars($cActivity) . '</div>';
-            $summaryHtml .= '<div><b>Diet/Allergy:</b> ' . htmlspecialchars($cDiet) . ' (' . htmlspecialchars($cAllergy) . ')</div>';
+            $summaryHtml .= '<div style="grid-column: 1 / -1;"><b>Diet/Allergy:</b> ' . htmlspecialchars($cDiet) . ' (' . htmlspecialchars($cAllergy) . ')</div>';
             $summaryHtml .= '</div>';
             $summaryHtml .= '</div>';
 
@@ -377,24 +449,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 /* =========================================================
    FETCH USER PROFILE DATA, UNREAD MESSAGES & SAVED MEAL PLAN
 ========================================================= */
-$stmt = $conn->prepare("SELECT fullname, age, height, weight, goal, activity, diet_type, allergies, meal_plan, meal_progress FROM users WHERE id = ?");
+$stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
 $stmt->execute([$user_id]);
-$user = $stmt->fetch();
+$user = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
 $userFullName  = $user['fullname'] ?? 'User';
-$userAge       = !empty($user['age']) ? $user['age'] : 25;
-$userWeight    = !empty($user['weight']) ? $user['weight'] : 70;
-$userHeight    = !empty($user['height']) ? $user['height'] : 170;
+$userAge       = !empty($user['age']) ? (int)$user['age'] : 25;
 
-$rawGoal       = trim($user['goal'] ?? 'Maintain Weight');
-if (stripos($rawGoal, 'lose') !== false) {
-    $userGoal = 'Lose Weight';
-} elseif (stripos($rawGoal, 'gain') !== false) {
-    $userGoal = 'Gain Weight';
-} elseif (stripos($rawGoal, 'muscle') !== false) {
-    $userGoal = 'Muscle Building';
-} else {
-    $userGoal = !empty($rawGoal) ? $rawGoal : 'Maintain Weight';
+$rawDbWeight   = $user['weight'] ?? ($user['weight_kg'] ?? null);
+$rawDbHeight   = $user['height'] ?? ($user['height_cm'] ?? null);
+
+$hasSavedWeight = ($rawDbWeight !== null && $rawDbWeight !== '' && is_numeric($rawDbWeight) && (float)$rawDbWeight > 0);
+$hasSavedHeight = ($rawDbHeight !== null && $rawDbHeight !== '' && is_numeric($rawDbHeight) && (float)$rawDbHeight > 0);
+
+$userWeight    = $hasSavedWeight ? (float)$rawDbWeight : 70.0;
+$userHeight    = $hasSavedHeight ? (float)$rawDbHeight : 170.0;
+
+$bmiProfile    = computeBmiProfile(
+    $hasSavedHeight ? $userHeight : null,
+    $hasSavedWeight ? $userWeight : null
+);
+
+// Automatic Goal derived from BMI (with fallback to saved goal only if metrics are missing)
+$userGoal = $bmiProfile['recommended_goal'];
+if (!$bmiProfile['has_metrics'] && !empty($user['goal'])) {
+    $rawGoal = trim((string)$user['goal']);
+    if (stripos($rawGoal, 'lose') !== false) {
+        $userGoal = 'Lose Weight';
+    } elseif (stripos($rawGoal, 'gain') !== false) {
+        $userGoal = 'Gain Weight';
+    } elseif (stripos($rawGoal, 'muscle') !== false) {
+        $userGoal = 'Muscle Building';
+    } else {
+        $userGoal = 'Maintain Weight';
+    }
 }
 
 $userActivity  = $user['activity'] ?? 'Moderate';
@@ -445,6 +533,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['action'])) {
         $planner = new NutriAI();
         
         $_POST['goal'] = $userGoal;
+        $_POST['bmi'] = $bmiProfile['bmi_display'];
+        $_POST['bmi_category'] = $bmiProfile['category'];
         $_POST['allergies'] = $userAllergies;
         $_POST['dietType'] = $userDietType;
         $_POST['age'] = $userAge;
@@ -498,6 +588,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['action'])) {
         $error = $e->getMessage();
     }
 }
+
+$weightDisplayVal = rtrim(rtrim(number_format($userWeight, 2, '.', ''), '0'), '.');
+$heightDisplayVal = rtrim(rtrim(number_format($userHeight, 2, '.', ''), '0'), '.');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -655,8 +748,33 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 .profile-name{font-size:13px;font-weight:700;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .panel{background:#fff;border:1px solid var(--border);border-radius:24px;box-shadow:var(--shadow);overflow:hidden}
-.panel-head{padding:26px clamp(20px,4vw,36px);border-bottom:1px solid var(--border)}
+.panel-head{padding:26px clamp(20px,4vw,36px);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;}
 .panel-head h2{margin:0}
+.bmi-banner{
+  display:inline-flex;align-items:center;gap:10px;
+  padding:8px 14px;border-radius:999px;font-size:13px;font-weight:750;
+  border:1px solid var(--border);
+}
+.bmi-banner.bmi-good{background:#e8f5ed;color:#15803d;border-color:#bbf7d0;}
+.bmi-banner.bmi-warn{background:#fef3c7;color:#b45309;border-color:#fde68a;}
+.bmi-banner.bmi-alert{background:#fee2e2;color:#b91c1c;border-color:#fecaca;}
+.bmi-banner.bmi-neutral{background:#f1f5f9;color:#475569;border-color:#cbd5e1;}
+.auto-goal-hint{
+  margin:0 0 18px;
+  padding:10px 14px;
+  border-radius:12px;
+  background:#f4f8f5;
+  border:1px solid #d5e5dc;
+  font-size:12.5px;
+  color:#245848;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.auto-goal-hint a{color:var(--green);font-weight:700;text-decoration:underline;}
+
 .form{padding:clamp(20px,4vw,36px)}
 .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:18px;}
 .field label{display:block;font-size:13px;font-weight:750;margin:0 0 8px}
@@ -865,8 +983,22 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 
     <?php if (!$mealPlan): ?>
       <section class="panel">
-        <div class="panel-head"><h2>Create Your Diet Strategy</h2></div>
+        <div class="panel-head">
+          <h2>Create Your Diet Strategy</h2>
+          <div class="bmi-banner <?php echo htmlspecialchars($bmiProfile['badge_class']); ?>">
+            <i class="fa-solid fa-weight-scale"></i>
+            <span>
+              BMI: <?php echo htmlspecialchars($bmiProfile['bmi_display']); ?>
+              (<?php echo htmlspecialchars($bmiProfile['category']); ?>)
+            </span>
+          </div>
+        </div>
         <form method="POST" class="form" id="plannerForm">
+          <div class="auto-goal-hint">
+            <span><i class="fa-solid fa-wand-magic-sparkles"></i> <?php echo htmlspecialchars($bmiProfile['note']); ?></span>
+            <a href="profile.php">Update Weight/Height</a>
+          </div>
+
           <div class="form-grid">
             <div class="field">
               <label>How many days?</label>
@@ -878,16 +1010,24 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
                 <option value="7" selected>7 Days Plan</option>
               </select>
             </div>
-            <div class="field"><label>Weight (kg)</label><input type="number" value="<?php echo $userWeight; ?>" disabled><input type="hidden" name="weight" value="<?php echo $userWeight; ?>"></div>
-            <div class="field"><label>Height (cm)</label><input type="number" value="<?php echo $userHeight; ?>" disabled><input type="hidden" name="height" value="<?php echo $userHeight; ?>"></div>
+            <div class="field">
+              <label>Weight (kg)</label>
+              <input type="text" value="<?php echo htmlspecialchars($weightDisplayVal); ?>" disabled>
+              <input type="hidden" name="weight" value="<?php echo htmlspecialchars($weightDisplayVal); ?>">
+            </div>
+            <div class="field">
+              <label>Height (cm)</label>
+              <input type="text" value="<?php echo htmlspecialchars($heightDisplayVal); ?>" disabled>
+              <input type="hidden" name="height" value="<?php echo htmlspecialchars($heightDisplayVal); ?>">
+            </div>
           </div>
           
           <div class="form-grid">
-            <input type="hidden" name="age" value="<?php echo $userAge; ?>">
+            <input type="hidden" name="age" value="<?php echo (int)$userAge; ?>">
             <input type="hidden" name="activityLevel" value="<?php echo htmlspecialchars($userActivity); ?>">
             
             <div class="field">
-              <label>Goal</label>
+              <label>Goal (Auto from BMI)</label>
               <input type="text" value="<?php echo htmlspecialchars($userGoal); ?>" disabled>
               <input type="hidden" name="goal" value="<?php echo htmlspecialchars($userGoal); ?>">
             </div>
@@ -916,7 +1056,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
         <div class="plan-col">
           <div class="summary">
             <div>
-              <div class="eyebrow eyebrow-light">Your personalized plan</div>
+              <div class="eyebrow eyebrow-light">Your personalized plan · BMI <?php echo htmlspecialchars($bmiProfile['bmi_display']); ?> (<?php echo htmlspecialchars($bmiProfile['category']); ?>) · Goal: <?php echo htmlspecialchars($userGoal); ?></div>
               <h2>Custom Meal Plan</h2>
               <div class="verified-pill">
                 <i class="fa-solid fa-shield-check"></i>
