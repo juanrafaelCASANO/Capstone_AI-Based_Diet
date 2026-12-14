@@ -24,7 +24,35 @@ if (!isset($_SESSION['user_id'])) {
 
 $user_id = $_SESSION['user_id'];
 
-function computeBmiProfile($heightCm, $weightKg) {
+function getUserTableColumns($conn): array {
+    try {
+        $stmt = $conn->prepare("SELECT column_name FROM information_schema.columns WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'users'");
+        $stmt->execute();
+        return $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+    } catch (Exception $e) {
+        return [];
+    }
+}
+
+function normalizeGoalCode($rawGoal): string {
+    $g = strtolower(trim((string)$rawGoal));
+    if (strpos($g, 'lose') !== false || strpos($g, 'loss') !== false) {
+        return 'lose';
+    }
+    if (strpos($g, 'gain') !== false || strpos($g, 'muscle') !== false) {
+        return 'gain';
+    }
+    return 'maintain';
+}
+
+function formatGoalDisplay($goalCode): string {
+    $code = normalizeGoalCode($goalCode);
+    if ($code === 'lose') return 'Lose Weight';
+    if ($code === 'gain') return 'Gain Weight';
+    return 'Maintain Weight';
+}
+
+function computeBmiProfile($heightCm, $weightKg, int $age = 25) {
     $h = (float)$heightCm;
     $w = (float)$weightKg;
     if ($h <= 0 || $w <= 0) {
@@ -34,6 +62,7 @@ function computeBmiProfile($heightCm, $weightKg) {
             'bmi_display' => 'N/A',
             'category' => 'Normal Weight',
             'badge_class' => 'bmi-neutral',
+            'recommended_code' => 'maintain',
             'recommended_goal' => 'Maintain Weight',
             'note' => 'Set height and weight in My Profile for BMI-based goal calculation.'
         ];
@@ -41,6 +70,7 @@ function computeBmiProfile($heightCm, $weightKg) {
 
     $heightM = $h / 100.0;
     $bmi = round($w / ($heightM * $heightM), 1);
+    $upperNormal = ($age >= 60) ? 27.0 : 25.0;
 
     if ($bmi < 18.5) {
         return [
@@ -49,18 +79,20 @@ function computeBmiProfile($heightCm, $weightKg) {
             'bmi_display' => number_format($bmi, 1, '.', ''),
             'category' => 'Underweight',
             'badge_class' => 'bmi-warn',
+            'recommended_code' => 'gain',
             'recommended_goal' => 'Gain Weight',
             'note' => 'BMI < 18.5 (Underweight): Goal automatically set to Gain Weight.'
         ];
-    } elseif ($bmi < 25.0) {
+    } elseif ($bmi < $upperNormal) {
         return [
             'has_metrics' => true,
             'bmi' => $bmi,
             'bmi_display' => number_format($bmi, 1, '.', ''),
             'category' => 'Normal Weight',
             'badge_class' => 'bmi-good',
+            'recommended_code' => 'maintain',
             'recommended_goal' => 'Maintain Weight',
-            'note' => 'BMI 18.5–24.9 (Normal Weight): Goal automatically set to Maintain Weight.'
+            'note' => 'BMI within healthy range: Goal automatically set to Maintain Weight.'
         ];
     } elseif ($bmi < 30.0) {
         return [
@@ -69,6 +101,7 @@ function computeBmiProfile($heightCm, $weightKg) {
             'bmi_display' => number_format($bmi, 1, '.', ''),
             'category' => 'Overweight',
             'badge_class' => 'bmi-warn',
+            'recommended_code' => 'lose',
             'recommended_goal' => 'Lose Weight',
             'note' => 'BMI 25.0–29.9 (Overweight): Goal automatically set to Lose Weight.'
         ];
@@ -79,6 +112,7 @@ function computeBmiProfile($heightCm, $weightKg) {
             'bmi_display' => number_format($bmi, 1, '.', ''),
             'category' => 'Obese',
             'badge_class' => 'bmi-alert',
+            'recommended_code' => 'lose',
             'recommended_goal' => 'Lose Weight',
             'note' => 'BMI >= 30.0 (Obese): Goal automatically set to Lose Weight.'
         ];
@@ -380,14 +414,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 
             $cWeight  = ($rawWeight !== null && $rawWeight !== '' && (float)$rawWeight > 0) ? (float)$rawWeight : null;
             $cHeight  = ($rawHeight !== null && $rawHeight !== '' && (float)$rawHeight > 0) ? (float)$rawHeight : null;
-            $cBmiInfo = computeBmiProfile($cHeight, $cWeight);
+            $cAgeNum  = !empty($clientData['age']) ? (int)$clientData['age'] : 25;
+            $cBmiInfo = computeBmiProfile($cHeight, $cWeight, $cAgeNum);
 
             $cWeightText = $cWeight !== null ? (rtrim(rtrim(number_format($cWeight, 2, '.', ''), '0'), '.') . 'kg') : '---';
             $cHeightText = $cHeight !== null ? (rtrim(rtrim(number_format($cHeight, 2, '.', ''), '0'), '.') . 'cm') : '---';
             $cBmiText = $cBmiInfo['has_metrics'] ? ($cBmiInfo['bmi_display'] . ' (' . $cBmiInfo['category'] . ')') : '---';
 
             $cAge     = !empty($clientData['age']) ? $clientData['age'] : '---';
-            $cGoal    = $cBmiInfo['has_metrics'] ? $cBmiInfo['recommended_goal'] : 'Maintain Weight';
+            $cGoal    = $cBmiInfo['has_metrics']
+                ? $cBmiInfo['recommended_goal']
+                : (!empty($clientData['goal']) ? formatGoalDisplay($clientData['goal']) : 'Maintain Weight');
             $cActivity = $clientData['activity'] ?? 'Moderate';
             $cDiet    = $clientData['diet_type'] ?? 'Balanced';
             $rawAllergy = trim($clientData['allergies'] ?? '');
@@ -449,6 +486,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
 /* =========================================================
    FETCH USER PROFILE DATA, UNREAD MESSAGES & SAVED MEAL PLAN
 ========================================================= */
+$userCols = getUserTableColumns($conn);
+$hasGoalCol = in_array('goal', $userCols, true);
+$hasBmiCol = in_array('bmi', $userCols, true);
+$hasBmiCatCol = in_array('bmi_category', $userCols, true);
+
 $stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
 $stmt->execute([$user_id]);
 $user = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
@@ -467,22 +509,39 @@ $userHeight    = $hasSavedHeight ? (float)$rawDbHeight : 170.0;
 
 $bmiProfile    = computeBmiProfile(
     $hasSavedHeight ? $userHeight : null,
-    $hasSavedWeight ? $userWeight : null
+    $hasSavedWeight ? $userWeight : null,
+    $userAge
 );
 
-// Automatic Goal derived from BMI (with fallback to saved goal only if metrics are missing)
-$userGoal = $bmiProfile['recommended_goal'];
-if (!$bmiProfile['has_metrics'] && !empty($user['goal'])) {
-    $rawGoal = trim((string)$user['goal']);
-    if (stripos($rawGoal, 'lose') !== false) {
-        $userGoal = 'Lose Weight';
-    } elseif (stripos($rawGoal, 'gain') !== false) {
-        $userGoal = 'Gain Weight';
-    } elseif (stripos($rawGoal, 'muscle') !== false) {
-        $userGoal = 'Muscle Building';
-    } else {
-        $userGoal = 'Maintain Weight';
+$existingGoalCode = !empty($user['goal']) ? normalizeGoalCode($user['goal']) : 'maintain';
+
+if ($bmiProfile['has_metrics']) {
+    $goalCode = $bmiProfile['recommended_code'];
+    $userGoal = $bmiProfile['recommended_goal'];
+
+    if ($hasGoalCol && $existingGoalCode !== $goalCode) {
+        $syncCols = ["goal = ?"];
+        $syncVals = [$goalCode];
+        if ($hasBmiCol && $bmiProfile['bmi'] !== null) {
+            $syncCols[] = "bmi = ?";
+            $syncVals[] = (float)$bmiProfile['bmi'];
+        }
+        if ($hasBmiCatCol && !empty($bmiProfile['category'])) {
+            $syncCols[] = "bmi_category = ?";
+            $syncVals[] = $bmiProfile['category'];
+        }
+        $syncVals[] = $user_id;
+        try {
+            $syncStmt = $conn->prepare("UPDATE users SET " . implode(", ", $syncCols) . " WHERE id = ?");
+            $syncStmt->execute($syncVals);
+            $user['goal'] = $goalCode;
+        } catch (Exception $e) {
+            // Ignore optional sync error
+        }
     }
+} else {
+    $goalCode = $existingGoalCode;
+    $userGoal = formatGoalDisplay($goalCode);
 }
 
 $userActivity  = $user['activity'] ?? 'Moderate';
@@ -1741,3 +1800,6 @@ async function selectAlternative(mealObj, btnElement) {
 </script>
 </body>
 </html>
+```[cite: 13]
+
+Kumpleto na iyan mula `<?php` hanggang `</html>`[cite: 13]. Gusto mo bang i-paste rin ang `dashboard.php` mo para i-sync natin ang Progress Monitor goal niya nang buo?

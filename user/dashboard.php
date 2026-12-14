@@ -40,7 +40,25 @@ function pickFirstCol($columns, $candidates, $fallback = null) {
     return $fallback;
 }
 
-function computeBmiSummary($heightCm, $weightKg) {
+function normalizeDashboardGoalCode($rawGoal) {
+    $g = strtolower(trim((string)$rawGoal));
+    if (strpos($g, 'lose') !== false || strpos($g, 'loss') !== false) {
+        return 'lose';
+    }
+    if (strpos($g, 'gain') !== false || strpos($g, 'muscle') !== false) {
+        return 'gain';
+    }
+    return 'maintain';
+}
+
+function formatDashboardGoalLabel($goalCode) {
+    $code = normalizeDashboardGoalCode($goalCode);
+    if ($code === 'lose') return 'Lose Weight';
+    if ($code === 'gain') return 'Gain Weight';
+    return 'Maintain Weight';
+}
+
+function computeBmiSummary($heightCm, $weightKg, int $age = 0) {
     $h = (float)$heightCm;
     $w = (float)$weightKg;
     if ($h <= 0 || $w <= 0) {
@@ -48,20 +66,27 @@ function computeBmiSummary($heightCm, $weightKg) {
     }
     $heightM = $h / 100.0;
     $bmi = round($w / ($heightM * $heightM), 1);
+    $upperNormal = ($age >= 60) ? 27.0 : 25.0;
 
     if ($bmi < 18.5) {
         $category = 'Underweight';
-    } elseif ($bmi < 25.0) {
+        $goalCode = 'gain';
+    } elseif ($bmi < $upperNormal) {
         $category = 'Normal';
+        $goalCode = 'maintain';
     } elseif ($bmi < 30.0) {
         $category = 'Overweight';
+        $goalCode = 'lose';
     } else {
         $category = 'Obese';
+        $goalCode = 'lose';
     }
 
     return [
         'bmi' => number_format($bmi, 1, '.', ''),
-        'category' => $category
+        'category' => $category,
+        'goal_code' => $goalCode,
+        'goal_label' => formatDashboardGoalLabel($goalCode)
     ];
 }
 
@@ -274,7 +299,6 @@ function fetchProgressHistory($conn, $userId, $currentWeight, $currentHeight) {
         ];
     }
 
-    // Annotate each entry against its previous chronological log
     $count = count($entries);
     for ($i = 0; $i < $count; $i++) {
         $prevEntry = ($i + 1 < $count) ? $entries[$i + 1] : null;
@@ -296,7 +320,7 @@ function fetchProgressHistory($conn, $userId, $currentWeight, $currentHeight) {
 }
 
 function evaluateProgressMonitor($goalText, $startWeight, $currentWeight, $adherencePct) {
-    $goal = strtolower(trim((string)$goalText));
+    $goalCode = normalizeDashboardGoalCode($goalText);
     $weightDelta = ($startWeight !== null && $currentWeight !== null)
         ? round((float)$currentWeight - (float)$startWeight, 1)
         : null;
@@ -306,7 +330,7 @@ function evaluateProgressMonitor($goalText, $startWeight, $currentWeight, $adher
     $guidance = 'Log your current weight and complete planned meals to track your progress accurately.';
 
     if ($weightDelta !== null) {
-        if (strpos($goal, 'lose') !== false || strpos($goal, 'loss') !== false) {
+        if ($goalCode === 'lose') {
             if ($weightDelta <= -0.3 && $adherencePct >= 60) {
                 $status = 'Progressing Well';
                 $tone = 'good';
@@ -320,7 +344,7 @@ function evaluateProgressMonitor($goalText, $startWeight, $currentWeight, $adher
                 $tone = 'steady';
                 $guidance = "Weight delta is {$weightDelta} kg with {$adherencePct}% meal adherence. Stay consistent with your meal plan.";
             }
-        } elseif (strpos($goal, 'gain') !== false || strpos($goal, 'muscle') !== false) {
+        } elseif ($goalCode === 'gain') {
             if ($weightDelta >= 0.3 && $adherencePct >= 60) {
                 $status = 'Progressing Well';
                 $tone = 'good';
@@ -731,6 +755,8 @@ $heightCol = pickFirstCol($userCols, ['height', 'height_cm'], null);
 $weightCol = pickFirstCol($userCols, ['weight', 'weight_kg'], null);
 $bmiCol = pickFirstCol($userCols, ['bmi'], null);
 $bmiCatCol = pickFirstCol($userCols, ['bmi_category'], null);
+$goalCol = pickFirstCol($userCols, ['goal'], null);
+$ageCol = pickFirstCol($userCols, ['age'], null);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['log_progress_checkin'])) {
     $weightRaw = trim((string)($_POST['checkin_weight'] ?? ''));
@@ -753,8 +779,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['log_progress_checkin'
         if ($effectiveHeight === null && $heightCol && isset($curRow[$heightCol]) && is_numeric($curRow[$heightCol]) && (float)$curRow[$heightCol] > 0) {
             $effectiveHeight = (float)$curRow[$heightCol];
         }
+        $rowAge = ($ageCol && isset($curRow[$ageCol]) && is_numeric($curRow[$ageCol])) ? (int)$curRow[$ageCol] : 0;
 
-        $bmiInfo = ($effectiveHeight && $effectiveHeight > 0) ? computeBmiSummary($effectiveHeight, $newWeight) : null;
+        $bmiInfo = ($effectiveHeight && $effectiveHeight > 0) ? computeBmiSummary($effectiveHeight, $newWeight, $rowAge) : null;
 
         $setParts = [];
         $params = [];
@@ -774,6 +801,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['log_progress_checkin'
         if ($bmiCatCol) {
             $setParts[] = "\"{$bmiCatCol}\" = ?";
             $params[] = $bmiInfo ? $bmiInfo['category'] : null;
+        }
+        if ($goalCol && $bmiInfo && !empty($bmiInfo['goal_code'])) {
+            $setParts[] = "\"{$goalCol}\" = ?";
+            $params[] = $bmiInfo['goal_code'];
         }
 
         try {
@@ -839,7 +870,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['log_progress_checkin'
                 }
             }
 
-            $progressFlashSuccess = "Progress check-in saved (" . number_format($newWeight, 1) . " kg" . ($bmiInfo ? ", BMI " . $bmiInfo['bmi'] : "") . ($notesRaw !== '' ? ", note attached" : "") . ").";
+            $progressFlashSuccess = "Progress check-in saved (" . number_format($newWeight, 1) . " kg" . ($bmiInfo ? ", BMI " . $bmiInfo['bmi'] . ", Goal: " . $bmiInfo['goal_label'] : "") . ($notesRaw !== '' ? ", note attached" : "") . ").";
         } catch (Exception $e) {
             $progressFlashError = "Unable to save progress check-in right now.";
         }
@@ -856,6 +887,7 @@ if (!$user) {
     exit;
 }
 
+$userAgeVal = ($ageCol && isset($user[$ageCol]) && is_numeric($user[$ageCol])) ? (int)$user[$ageCol] : 0;
 $currentHeightVal = ($heightCol && isset($user[$heightCol]) && is_numeric($user[$heightCol]) && (float)$user[$heightCol] > 0)
     ? (float)$user[$heightCol]
     : null;
@@ -863,7 +895,7 @@ $currentWeightVal = ($weightCol && isset($user[$weightCol]) && is_numeric($user[
     ? (float)$user[$weightCol]
     : null;
 $currentBmiInfo = ($currentHeightVal && $currentWeightVal)
-    ? computeBmiSummary($currentHeightVal, $currentWeightVal)
+    ? computeBmiSummary($currentHeightVal, $currentWeightVal, $userAgeVal)
     : null;
 
 $adherenceInfo = evaluateMealAdherence($user);
@@ -878,8 +910,19 @@ if (!empty($historyEntries)) {
     reset($historyEntries);
 }
 
-$userGoalText = trim((string)($user['goal'] ?? 'Maintain Weight')) ?: 'Maintain Weight';
-$progressSummary = evaluateProgressMonitor($userGoalText, $startWeightVal, $currentWeightVal, $adherenceInfo['adherence_pct']);
+$userGoalCode = $currentBmiInfo ? $currentBmiInfo['goal_code'] : normalizeDashboardGoalCode($user['goal'] ?? 'maintain');
+$userGoalText = formatDashboardGoalLabel($userGoalCode);
+
+if ($goalCol && $currentBmiInfo && normalizeDashboardGoalCode($user['goal'] ?? '') !== $userGoalCode) {
+    try {
+        $syncGoalStmt = $conn->prepare("UPDATE users SET \"{$goalCol}\" = ? WHERE id = ?");
+        $syncGoalStmt->execute([$userGoalCode, $user_id]);
+    } catch (Exception $e) {
+        // Ignore optional sync error
+    }
+}
+
+$progressSummary = evaluateProgressMonitor($userGoalCode, $startWeightVal, $currentWeightVal, $adherenceInfo['adherence_pct']);
 
 $prevEntryForLatest = (count($historyEntries) > 1) ? $historyEntries[1] : null;
 $latestEntryForProof = !empty($historyEntries) ? $historyEntries[0] : null;

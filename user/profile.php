@@ -67,6 +67,51 @@ function computeBmiDetails($heightCm, $weightKg) {
     ];
 }
 
+function computeGoalDetails($age, $heightCm, $weightKg) {
+    $bmiInfo = computeBmiDetails($heightCm, $weightKg);
+    if (!$bmiInfo) {
+        return [
+            'goal_code' => 'maintain',
+            'goal_label' => 'Maintain Weight',
+            'bmi' => null,
+            'category' => ''
+        ];
+    }
+
+    $bmiVal = (float)$bmiInfo['bmi'];
+    $ageVal = max(0, (int)$age);
+    $upperNormalThreshold = ($ageVal >= 60) ? 27.0 : 25.0;
+
+    if ($bmiVal < 18.5) {
+        $code = 'gain';
+        $label = 'Gain Muscle';
+    } elseif ($bmiVal >= $upperNormalThreshold) {
+        $code = 'lose';
+        $label = 'Lose Weight';
+    } else {
+        $code = 'maintain';
+        $label = 'Maintain Weight';
+    }
+
+    return [
+        'goal_code' => $code,
+        'goal_label' => $label,
+        'bmi' => $bmiInfo['bmi'],
+        'category' => $bmiInfo['category']
+    ];
+}
+
+function formatGoalText($rawGoal) {
+    $g = strtolower(trim((string)$rawGoal));
+    if (strpos($g, 'lose') !== false || strpos($g, 'loss') !== false) {
+        return 'Lose Weight';
+    }
+    if (strpos($g, 'gain') !== false || strpos($g, 'muscle') !== false) {
+        return 'Gain Muscle';
+    }
+    return 'Maintain Weight';
+}
+
 function validateLicenseFormat($certText) {
     $clean = trim((string)$certText);
     if ($clean === '') {
@@ -121,6 +166,8 @@ $show_form = false;
 $userCols = !$is_nutritionist ? dbTableColumns($conn, 'users') : [];
 $heightColName = in_array('height', $userCols, true) ? 'height' : (in_array('height_cm', $userCols, true) ? 'height_cm' : null);
 $weightColName = in_array('weight', $userCols, true) ? 'weight' : (in_array('weight_kg', $userCols, true) ? 'weight_kg' : null);
+$hasGoalCol = in_array('goal', $userCols, true);
+$hasAgeCol = in_array('age', $userCols, true);
 $hasBmiCol = in_array('bmi', $userCols, true);
 $hasBmiCatCol = in_array('bmi_category', $userCols, true);
 $hasUserPicCol = in_array('profile_pic', $userCols, true);
@@ -196,6 +243,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                 $heightVal = null;
                 $weightVal = null;
                 $computedBmi = null;
+                $computedGoal = null;
 
                 if ($heightInput !== '') {
                     if (!is_numeric($heightInput) || (float)$heightInput < 50 || (float)$heightInput > 260) {
@@ -213,8 +261,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                     }
                 }
 
+                $existingAge = ($hasAgeCol && isset($userRow['age']) && is_numeric($userRow['age'])) ? (int)$userRow['age'] : 0;
+
                 if ($error === "" && $heightVal !== null && $weightVal !== null) {
                     $computedBmi = computeBmiDetails($heightVal, $weightVal);
+                    $computedGoal = computeGoalDetails($existingAge, $heightVal, $weightVal);
                 }
 
                 if ($error === "") {
@@ -245,6 +296,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                         $setClauses[] = "bmi_category = ?";
                         $params[] = $computedBmi ? $computedBmi['category'] : null;
                     }
+                    if ($hasGoalCol && $computedGoal !== null) {
+                        $setClauses[] = "goal = ?";
+                        $params[] = $computedGoal['goal_code'];
+                    }
 
                     $params[] = $account_id;
                     $sql = "UPDATE users SET " . implode(", ", $setClauses) . " WHERE id = ?";
@@ -270,7 +325,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                                 // Ignore optional history table errors
                             }
                         }
-                        $message = "Profile and BMI details updated successfully!";
+                        $message = $computedGoal
+                            ? ("Profile, BMI, and Goal (" . $computedGoal['goal_label'] . ") updated successfully!")
+                            : "Profile and BMI details updated successfully!";
                         $show_form = false;
                     } else {
                         $error = "Failed to update profile in database.";
@@ -326,10 +383,15 @@ $hasProfilePic = ($profilePicFile !== '' && file_exists('../uploads/profile_pics
 
 $rawHeight = $profile['height'] ?? ($profile['height_cm'] ?? null);
 $rawWeight = $profile['weight'] ?? ($profile['weight_kg'] ?? null);
+$profileAge = (isset($profile['age']) && is_numeric($profile['age'])) ? (int)$profile['age'] : 0;
 
 $heightDisplay = (!$is_nutritionist && $rawHeight !== null && $rawHeight !== '' && is_numeric($rawHeight) && (float)$rawHeight > 0) ? (float)$rawHeight : null;
 $weightDisplay = (!$is_nutritionist && $rawWeight !== null && $rawWeight !== '' && is_numeric($rawWeight) && (float)$rawWeight > 0) ? (float)$rawWeight : null;
 $bmiInfo = (!$is_nutritionist && $heightDisplay !== null && $weightDisplay !== null) ? computeBmiDetails($heightDisplay, $weightDisplay) : null;
+$goalInfo = (!$is_nutritionist && $heightDisplay !== null && $weightDisplay !== null) ? computeGoalDetails($profileAge, $heightDisplay, $weightDisplay) : null;
+$currentGoalLabel = !$is_nutritionist
+    ? (!empty($profile['goal']) ? formatGoalText($profile['goal']) : ($goalInfo['goal_label'] ?? 'Maintain Weight'))
+    : '';
 
 $certCheck = $is_nutritionist ? validateLicenseFormat($profile['certification'] ?? '') : null;
 ?>
@@ -831,10 +893,13 @@ a { color: inherit; }
           </div>
           <div class="bmi-summary-box">
             <div class="bmi-summary-top">
-              <span class="bmi-summary-label">Current BMI</span>
+              <span class="bmi-summary-label">Current BMI &amp; Goal</span>
               <span class="bmi-summary-val"><?= htmlspecialchars($bmiInfo['bmi']); ?></span>
             </div>
-            <div class="bmi-summary-sub"><?= htmlspecialchars($bmiInfo['guidance']); ?></div>
+            <div class="bmi-summary-sub">
+              <strong>Goal:</strong> <?= htmlspecialchars($currentGoalLabel); ?><br>
+              <?= htmlspecialchars($bmiInfo['guidance']); ?>
+            </div>
           </div>
         <?php else: ?>
           <div class="status-badge warning">
@@ -846,7 +911,7 @@ a { color: inherit; }
               <span class="bmi-summary-label">Current BMI</span>
               <span class="bmi-summary-val">--</span>
             </div>
-            <div class="bmi-summary-sub">Add height (cm) and weight (kg) to calculate your BMI.</div>
+            <div class="bmi-summary-sub">Add height (cm) and weight (kg) to calculate your BMI and goal.</div>
           </div>
         <?php endif; ?>
 
@@ -888,10 +953,10 @@ a { color: inherit; }
             </div>
           <?php else: ?>
             <div class="info-item">
-              <label>BMI Status</label>
+              <label>BMI &amp; Fitness Goal</label>
               <div>
                 <?php if ($bmiInfo): ?>
-                  <?= htmlspecialchars($bmiInfo['bmi']); ?> kg/m² — <?= htmlspecialchars($bmiInfo['category']); ?>
+                  <?= htmlspecialchars($bmiInfo['bmi']); ?> kg/m² — <?= htmlspecialchars($bmiInfo['category']); ?> (<?= htmlspecialchars($currentGoalLabel); ?>)
                 <?php else: ?>
                   N/A (Set height &amp; weight)
                 <?php endif; ?>
@@ -965,8 +1030,8 @@ a { color: inherit; }
               </div>
 
               <div class="form-group full">
-                <div class="live-bmi-preview" id="liveBmiPreview">
-                  <?= $bmiInfo ? ('Preview BMI: <strong>' . htmlspecialchars($bmiInfo['bmi']) . '</strong> (' . htmlspecialchars($bmiInfo['category']) . ')') : 'Enter both height (cm) and weight (kg) to preview BMI.'; ?>
+                <div class="live-bmi-preview" id="liveBmiPreview" data-age="<?= (int)$profileAge; ?>">
+                  <?= $bmiInfo ? ('Preview BMI: <strong>' . htmlspecialchars($bmiInfo['bmi']) . '</strong> (' . htmlspecialchars($bmiInfo['category']) . ') • Auto Goal: <strong>' . htmlspecialchars($goalInfo['goal_label'] ?? $currentGoalLabel) . '</strong>') : 'Enter both height (cm) and weight (kg) to preview BMI and goal.'; ?>
                 </div>
               </div>
             <?php endif; ?>
@@ -1020,9 +1085,10 @@ function updateLiveBmiPreview() {
 
   const h = parseFloat(hInput.value);
   const w = parseFloat(wInput.value);
+  const age = parseInt(preview.getAttribute('data-age') || '0', 10) || 0;
 
   if (!Number.isFinite(h) || !Number.isFinite(w) || h < 50 || h > 260 || w < 20 || w > 400) {
-    preview.textContent = 'Enter both height (cm) and weight (kg) to preview BMI.';
+    preview.textContent = 'Enter both height (cm) and weight (kg) to preview BMI and goal.';
     return;
   }
 
@@ -1034,7 +1100,12 @@ function updateLiveBmiPreview() {
   else if (val >= 25.0 && val < 30.0) cat = 'Overweight';
   else if (val >= 30.0) cat = 'Obese';
 
-  preview.innerHTML = `Preview BMI: <strong>${bmi}</strong> (${cat})`;
+  const upperNormal = (age >= 60) ? 27.0 : 25.0;
+  let goalLabel = 'Maintain Weight';
+  if (val < 18.5) goalLabel = 'Gain Muscle';
+  else if (val >= upperNormal) goalLabel = 'Lose Weight';
+
+  preview.innerHTML = `Preview BMI: <strong>${bmi}</strong> (${cat}) • Auto Goal: <strong>${goalLabel}</strong>`;
 }
 
 document.getElementById('height_cm')?.addEventListener('input', updateLiveBmiPreview);
