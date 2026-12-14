@@ -3,6 +3,8 @@ session_start();
 require_once '../config.php';
 require_once '../logs/activity_logger.php';
 
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
+
 $errors = [];
 $success_msg = "";
 
@@ -93,7 +95,6 @@ if (isset($_POST['verify_otp'])) {
                 $_SESSION['fullname'] = $fullname;
                 $_SESSION['role']     = $role;
 
-                // INAYOS: Awtomatikong ginagawang online at ina-update ang huling aktibidad ng nutritionist
                 if ($role === 'nutritionist') {
                     $update_active = $conn->prepare("UPDATE nutritionist SET availability_status = 'online', last_active_at = NOW() WHERE id = ?");
                     $update_active->execute([$user_id]);
@@ -173,7 +174,7 @@ if (isset($_POST['login'])) {
                     } elseif ($nutri_status === 'pending') {
                         $errors[] = ['title' => 'Account Pending', 'desc' => 'Your application is under review by an admin.'];
                     } elseif ($nutri_status === 'inactive') {
-                        $errors[] = ['title' => 'Account Inactive', 'desc' => 'Your nutritionist account is currently inactive. <a href="request_reactivation.php" style="color: #9f1239; font-weight: 700; text-decoration: underline;">Click here to request reactivation</a>.'];
+                        $errors[] = ['title' => 'Account Inactive', 'desc' => 'Your nutritionist account is currently inactive. <a href="request_reactivation.php" class="reactivate-link">Click here to request reactivation</a>.'];
                     } else {
                         $errors[] = ['title' => 'Account Rejected', 'desc' => 'Your nutritionist application has been declined.'];
                     }
@@ -197,7 +198,6 @@ if (isset($_POST['login'])) {
                 $_SESSION['fullname'] = $user_data['fullname'];
                 $_SESSION['role']     = $role;
 
-                // INAYOS: Awtomatikong ginagawang online para sa trusted cookie login
                 if ($role === 'nutritionist') {
                     $update_active = $conn->prepare("UPDATE nutritionist SET availability_status = 'online', last_active_at = NOW() WHERE id = ?");
                     $update_active->execute([$user_id]);
@@ -251,7 +251,7 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
 
-    <style>
+    <style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
         :root{
             --bg:#f5f8f6;
             --surface:#ffffff;
@@ -437,6 +437,7 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
         }
         .alert-card i { margin-top: 3px; font-size: 16px; }
         .alert-card strong { font-family: 'Manrope', sans-serif; font-size: 14px; display: block; margin-bottom: 2px; }
+        .reactivate-link { color: #9f1239; font-weight: 700; text-decoration: underline; }
 
         .form-group { 
             text-align: left; 
@@ -493,6 +494,9 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             z-index: 5;
             display: none;
         }
+        .input-box i.toggle-password.visible {
+            display: block;
+        }
         .input-box i.toggle-password:hover {
             color: var(--primary-dark);
         }
@@ -509,6 +513,12 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
         }
         .input-box input.no-toggle {
             padding-right: 18px;
+        }
+        .input-box input.otp-input {
+            text-align: center;
+            letter-spacing: 4px;
+            font-weight: 700;
+            font-size: 18px;
         }
         .input-box input:focus {
             outline: none;
@@ -536,6 +546,9 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             font-size: 13px; 
             color: var(--muted); 
             line-height: 1.5;
+        }
+        .terms-label-inline {
+            cursor: pointer;
         }
         .terms-link-btn {
             background: none;
@@ -566,11 +579,22 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             font-size: 15px;
             cursor: pointer;
             box-shadow: 0 12px 26px rgba(8,129,81,.20);
-            transition: transform .25s ease, box-shadow .25s ease;
+            transition: transform .25s ease, box-shadow .25s ease, opacity .2s ease;
         }
         .btn-primary:hover {
             transform: translateY(-3px);
             box-shadow: 0 16px 32px rgba(8,129,81,.28);
+        }
+        .btn-primary.disabled-btn,
+        .btn-primary:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+        .btn-modal-accept {
+            width: auto;
+            min-height: 42px;
+            padding: 0 18px;
         }
 
         .btn-secondary-modal {
@@ -715,6 +739,16 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             text-decoration: underline;
         }
 
+        .timer-text {
+            font-size: 13px;
+            color: #dc2626;
+            font-weight: 600;
+        }
+        .timer-expired {
+            color: #dc2626;
+            font-weight: 700;
+        }
+
         .resend-box {
             margin-top: 16px;
             font-size: 14px;
@@ -801,22 +835,22 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
                     </div>
                     <div class="input-box">
                         <i class="fa-solid fa-lock field-icon"></i>
-                        <input type="password" id="password" name="password" placeholder="Enter your password" required oninput="handlePasswordInput(this, 'toggle_pwd')">
-                        <i class="fa-solid fa-eye toggle-password" id="toggle_pwd" onclick="togglePassword('password', this)" title="Show/Hide Password"></i>
+                        <input type="password" id="password" name="password" placeholder="Enter your password" required>
+                        <i class="fa-solid fa-eye toggle-password" id="toggle_pwd" title="Show/Hide Password"></i>
                     </div>
                 </div>
                 
                 <div class="terms-group">
                     <input type="checkbox" id="terms" name="terms_accepted" required>
                     <span class="terms-text">
-                        <label for="terms" style="cursor:pointer;">I agree to the</label>
-                        <button type="button" class="terms-link-btn" onclick="openLegalModal('terms')">Terms of Service</button>
+                        <label for="terms" class="terms-label-inline">I agree to the</label>
+                        <button type="button" class="terms-link-btn" data-open-legal="terms">Terms of Service</button>
                         <span>and</span>
-                        <button type="button" class="terms-link-btn" onclick="openLegalModal('privacy')">Privacy Policy</button>.
+                        <button type="button" class="terms-link-btn" data-open-legal="privacy">Privacy Policy</button>.
                     </span>
                 </div>
                 
-                <button class="btn-primary" name="login">Sign In</button>
+                <button class="btn-primary" name="login" type="submit">Sign In</button>
             </form>
             
             <div class="signup-link">Don't have an account yet? <a href="register.php">Sign Up</a></div>
@@ -827,7 +861,7 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             <h1>Two-Factor Authentication</h1>
             <p class="subtitle">
                 Enter the 6-digit code sent via SMS to <strong><?php echo htmlspecialchars($masked_phone_display); ?></strong>.<br>
-                <span style="font-size: 13px; color: #dc2626; font-weight: 600;" id="timer-text">Code expires in: <span id="countdown">03:00</span></span>
+                <span class="timer-text" id="timer-text">Code expires in: <span id="countdown">03:00</span></span>
             </p>
             
             <form method="POST" action="login.php" id="otp-form">
@@ -835,11 +869,11 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
                     <label for="otp_code">Verification Code (OTP)</label>
                     <div class="input-box">
                         <i class="fa-solid fa-key field-icon"></i>
-                        <input type="text" id="otp_code" name="otp_code" class="no-toggle" placeholder="Enter 6-digit code" maxlength="6" pattern="\d{6}" autocomplete="one-time-code" required autofocus style="text-align: center; letter-spacing: 4px; font-weight: 700; font-size: 18px;">
+                        <input type="text" id="otp_code" name="otp_code" class="no-toggle otp-input" placeholder="Enter 6-digit code" maxlength="6" pattern="\d{6}" autocomplete="one-time-code" required autofocus>
                     </div>
                 </div>
                 
-                <button class="btn-primary" name="verify_otp" id="verify-btn">Verify & Proceed</button>
+                <button class="btn-primary" name="verify_otp" id="verify-btn" type="submit">Verify & Proceed</button>
             </form>
 
             <div class="resend-box">
@@ -848,8 +882,8 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
             
             <div class="signup-link"><a href="login.php?cancel=true">Cancel / Back to Sign In</a></div>
 
-            <script>
-                let timeLeft = <?php echo $remaining_seconds; ?>;
+            <script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+                let timeLeft = <?php echo (int)$remaining_seconds; ?>;
                 const countdownElement = document.getElementById('countdown');
                 const timerText = document.getElementById('timer-text');
                 const verifyBtn = document.getElementById('verify-btn');
@@ -860,12 +894,11 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
                     if (timeLeft <= 0) {
                         clearInterval(timer);
                         countdownElement.textContent = "00:00";
-                        timerText.innerHTML = "<span style='color: #dc2626; font-weight: 700;'>Verification code has expired. Please click Resend OTP.</span>";
+                        timerText.innerHTML = "<span class='timer-expired'>Verification code has expired. Please click Resend OTP.</span>";
                         
                         resendBtn.classList.add('active');
                         verifyBtn.disabled = true;
-                        verifyBtn.style.opacity = "0.5";
-                        verifyBtn.style.cursor = "not-allowed";
+                        verifyBtn.classList.add('disabled-btn');
                         otpInput.disabled = true;
                     } else {
                         let minutes = Math.floor(timeLeft / 60);
@@ -885,24 +918,24 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
     <div class="legal-modal-card">
         <div class="legal-modal-header">
             <h3 id="legalModalTitle">Terms of Service</h3>
-            <button type="button" class="legal-close-btn" onclick="closeLegalModal()" aria-label="Close modal">&times;</button>
+            <button type="button" class="legal-close-btn" id="closeLegalModalBtn" aria-label="Close modal">&times;</button>
         </div>
 
         <div class="legal-tabs">
-            <button type="button" class="legal-tab-btn active" id="tabTermsBtn" onclick="switchLegalTab('terms')">Terms of Service</button>
-            <button type="button" class="legal-tab-btn" id="tabPrivacyBtn" onclick="switchLegalTab('privacy')">Privacy Policy</button>
+            <button type="button" class="legal-tab-btn active" id="tabTermsBtn" data-legal-tab="terms">Terms of Service</button>
+            <button type="button" class="legal-tab-btn" id="tabPrivacyBtn" data-legal-tab="privacy">Privacy Policy</button>
         </div>
 
         <div class="legal-modal-body" id="legalModalBody"></div>
 
         <div class="legal-modal-footer">
-            <button type="button" class="btn-secondary-modal" onclick="closeLegalModal()">Close</button>
-            <button type="button" class="btn-primary" style="width:auto;min-height:42px;padding:0 18px;" onclick="acceptLegalTerms()">Agree &amp; Check Box</button>
+            <button type="button" class="btn-secondary-modal" id="footerCloseLegalBtn">Close</button>
+            <button type="button" class="btn-primary btn-modal-accept" id="acceptLegalTermsBtn">Agree &amp; Check Box</button>
         </div>
     </div>
 </div>
 
-<script>
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
     const LEGAL_CONTENT = {
         terms: `
             <h4>1. Acceptance of Terms</h4>
@@ -955,32 +988,54 @@ $remaining_seconds = $is_otp_stage ? max(0, $_SESSION['temp_auth']['otp_expiry']
         closeLegalModal();
     }
 
-    function handlePasswordInput(input, iconId) {
-        const icon = document.getElementById(iconId);
-        if (input.value.length > 0) {
-            icon.style.display = 'block';
-        } else {
-            icon.style.display = 'none';
-            input.type = 'password';
-            icon.classList.remove('fa-eye-slash');
-            icon.classList.add('fa-eye');
-        }
-    }
-
-    function togglePassword(inputId, icon) {
-        const input = document.getElementById(inputId);
-        if (input.type === 'password') {
-            input.type = 'text';
-            icon.classList.remove('fa-eye');
-            icon.classList.add('fa-eye-slash');
-        } else {
-            input.type = 'password';
-            icon.classList.remove('fa-eye-slash');
-            icon.classList.add('fa-eye');
-        }
-    }
-
     document.addEventListener('DOMContentLoaded', () => {
+        const passwordInput = document.getElementById('password');
+        const togglePwdIcon = document.getElementById('toggle_pwd');
+
+        if (passwordInput && togglePwdIcon) {
+            const syncEyeIcon = () => {
+                if (passwordInput.value.length > 0) {
+                    togglePwdIcon.classList.add('visible');
+                } else {
+                    togglePwdIcon.classList.remove('visible');
+                    passwordInput.type = 'password';
+                    togglePwdIcon.classList.remove('fa-eye-slash');
+                    togglePwdIcon.classList.add('fa-eye');
+                }
+            };
+
+            syncEyeIcon();
+            passwordInput.addEventListener('input', syncEyeIcon);
+
+            togglePwdIcon.addEventListener('click', () => {
+                if (passwordInput.type === 'password') {
+                    passwordInput.type = 'text';
+                    togglePwdIcon.classList.remove('fa-eye');
+                    togglePwdIcon.classList.add('fa-eye-slash');
+                } else {
+                    passwordInput.type = 'password';
+                    togglePwdIcon.classList.remove('fa-eye-slash');
+                    togglePwdIcon.classList.add('fa-eye');
+                }
+            });
+        }
+
+        document.querySelectorAll('[data-open-legal]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                openLegalModal(btn.getAttribute('data-open-legal') || 'terms');
+            });
+        });
+
+        document.querySelectorAll('[data-legal-tab]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                switchLegalTab(btn.getAttribute('data-legal-tab') || 'terms');
+            });
+        });
+
+        document.getElementById('closeLegalModalBtn')?.addEventListener('click', closeLegalModal);
+        document.getElementById('footerCloseLegalBtn')?.addEventListener('click', closeLegalModal);
+        document.getElementById('acceptLegalTermsBtn')?.addEventListener('click', acceptLegalTerms);
+
         const legalModal = document.getElementById('legalModal');
         if (legalModal) {
             legalModal.addEventListener('click', (event) => {
