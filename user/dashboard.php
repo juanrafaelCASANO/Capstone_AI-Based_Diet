@@ -116,6 +116,59 @@ function evaluateMealAdherence($userRow) {
     ];
 }
 
+function evaluateResultLegitimacy(
+    ?float $previousWeight,
+    ?string $previousDateRaw,
+    float $currentWeight,
+    ?string $currentDateRaw,
+    float $adherencePct,
+    bool $hasProofOrNote = false
+): array {
+    if ($previousWeight === null || $previousWeight <= 0) {
+        return [
+            'legitimacy_status' => 'Baseline Recorded',
+            'badge_tone' => 'steady',
+            'reason' => 'Initial weight baseline set; subsequent check-ins will be evaluated against this record.'
+        ];
+    }
+
+    $deltaKg = round($currentWeight - $previousWeight, 1);
+    $daysElapsed = 7.0;
+
+    if ($previousDateRaw && $currentDateRaw) {
+        $prevTs = strtotime($previousDateRaw);
+        $currTs = strtotime($currentDateRaw);
+        if ($prevTs !== false && $currTs !== false && $currTs > $prevTs) {
+            $daysElapsed = max(1.0, ($currTs - $prevTs) / 86400.0);
+        }
+    }
+
+    $maxRealisticDelta = round(max(1.0, ($daysElapsed / 7.0) * 1.5), 1);
+    $absDelta = abs($deltaKg);
+
+    if ($absDelta > $maxRealisticDelta) {
+        return [
+            'legitimacy_status' => 'Unusual Change Flagged',
+            'badge_tone' => 'alert',
+            'reason' => "Change of {$deltaKg} kg over " . round($daysElapsed, 1) . " day(s) exceeds the typical {$maxRealisticDelta} kg threshold; double-check entry or consult a nutritionist."
+        ];
+    }
+
+    if ($adherencePct >= 60.0 && ($hasProofOrNote || $absDelta >= 0.2)) {
+        return [
+            'legitimacy_status' => 'Verified Consistent',
+            'badge_tone' => 'good',
+            'reason' => "Supported by {$adherencePct}% meal adherence and realistic weight movement (" . ($deltaKg > 0 ? '+' : '') . "{$deltaKg} kg)."
+        ];
+    }
+
+    return [
+        'legitimacy_status' => 'Logged (Needs More Adherence/Proof)',
+        'badge_tone' => 'steady',
+        'reason' => "Weight change (" . ($deltaKg > 0 ? '+' : '') . "{$deltaKg} kg) is within normal range; log meals consistently or add check-in notes for stronger proof."
+    ];
+}
+
 function fetchProgressHistory($conn, $userId, $currentWeight, $currentHeight) {
     $entries = [];
 
@@ -142,16 +195,19 @@ function fetchProgressHistory($conn, $userId, $currentWeight, $currentHeight) {
                     $bmiVal = ($bmiCol && isset($r[$bmiCol]) && is_numeric($r[$bmiCol]) && (float)$r[$bmiCol] > 0)
                         ? number_format((float)$r[$bmiCol], 1, '.', '')
                         : (($h && $w) ? computeBmiSummary($h, $w)['bmi'] : null);
-                    $whenRaw = $r[$dateCol] ?? '';
-                    $whenLabel = $whenRaw !== '' ? date('M d, Y', strtotime((string)$whenRaw)) : 'Recent';
+                    $whenRaw = (string)($r[$dateCol] ?? '');
+                    $whenLabel = $whenRaw !== '' ? date('M d, Y', strtotime($whenRaw)) : 'Recent';
+                    $noteText = $notesCol ? trim((string)($r[$notesCol] ?? '')) : '';
 
                     if ($w !== null && $w > 0) {
                         $entries[] = [
                             'date_label' => $whenLabel,
+                            'raw_date' => $whenRaw !== '' ? $whenRaw : null,
                             'weight' => round($w, 1),
                             'height' => $h ? round($h, 1) : null,
                             'bmi' => $bmiVal,
-                            'notes' => $notesCol ? trim((string)($r[$notesCol] ?? '')) : ''
+                            'notes' => $noteText,
+                            'has_proof' => $noteText !== ''
                         ];
                     }
                 }
@@ -184,16 +240,18 @@ function fetchProgressHistory($conn, $userId, $currentWeight, $currentHeight) {
                     $bmiVal = ($bmiCol && isset($r[$bmiCol]) && is_numeric($r[$bmiCol]) && (float)$r[$bmiCol] > 0)
                         ? number_format((float)$r[$bmiCol], 1, '.', '')
                         : (($h && $w) ? computeBmiSummary($h, $w)['bmi'] : null);
-                    $whenRaw = $r[$dateCol] ?? '';
-                    $whenLabel = $whenRaw !== '' ? date('M d, Y', strtotime((string)$whenRaw)) : 'Recent';
+                    $whenRaw = (string)($r[$dateCol] ?? '');
+                    $whenLabel = $whenRaw !== '' ? date('M d, Y', strtotime($whenRaw)) : 'Recent';
 
                     if ($w !== null && $w > 0) {
                         $entries[] = [
                             'date_label' => $whenLabel,
+                            'raw_date' => $whenRaw !== '' ? $whenRaw : null,
                             'weight' => round($w, 1),
                             'height' => $h ? round($h, 1) : null,
                             'bmi' => $bmiVal,
-                            'notes' => ''
+                            'notes' => '',
+                            'has_proof' => false
                         ];
                     }
                 }
@@ -207,11 +265,31 @@ function fetchProgressHistory($conn, $userId, $currentWeight, $currentHeight) {
         $bmiInfo = ($currentHeight && $currentHeight > 0) ? computeBmiSummary($currentHeight, $currentWeight) : null;
         $entries[] = [
             'date_label' => 'Current Profile',
+            'raw_date' => null,
             'weight' => round((float)$currentWeight, 1),
             'height' => $currentHeight ? round((float)$currentHeight, 1) : null,
             'bmi' => $bmiInfo ? $bmiInfo['bmi'] : null,
-            'notes' => 'Baseline metric from profile'
+            'notes' => 'Baseline metric from profile',
+            'has_proof' => true
         ];
+    }
+
+    // Annotate each entry against its previous chronological log
+    $count = count($entries);
+    for ($i = 0; $i < $count; $i++) {
+        $prevEntry = ($i + 1 < $count) ? $entries[$i + 1] : null;
+        $leg = evaluateResultLegitimacy(
+            $prevEntry ? (float)$prevEntry['weight'] : null,
+            $prevEntry ? ($prevEntry['raw_date'] ?? null) : null,
+            (float)$entries[$i]['weight'],
+            $entries[$i]['raw_date'] ?? null,
+            0.0,
+            (bool)$entries[$i]['has_proof']
+        );
+        $entries[$i]['legitimacy_label'] = ($prevEntry === null)
+            ? 'Baseline'
+            : ($leg['badge_tone'] === 'alert' ? 'Flagged' : 'Realistic');
+        $entries[$i]['legitimacy_tone'] = $leg['badge_tone'];
     }
 
     return $entries;
@@ -761,7 +839,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['log_progress_checkin'
                 }
             }
 
-            $progressFlashSuccess = "Progress check-in saved (" . number_format($newWeight, 1) . " kg" . ($bmiInfo ? ", BMI " . $bmiInfo['bmi'] : "") . ").";
+            $progressFlashSuccess = "Progress check-in saved (" . number_format($newWeight, 1) . " kg" . ($bmiInfo ? ", BMI " . $bmiInfo['bmi'] : "") . ($notesRaw !== '' ? ", note attached" : "") . ").";
         } catch (Exception $e) {
             $progressFlashError = "Unable to save progress check-in right now.";
         }
@@ -802,6 +880,19 @@ if (!empty($historyEntries)) {
 
 $userGoalText = trim((string)($user['goal'] ?? 'Maintain Weight')) ?: 'Maintain Weight';
 $progressSummary = evaluateProgressMonitor($userGoalText, $startWeightVal, $currentWeightVal, $adherenceInfo['adherence_pct']);
+
+$prevEntryForLatest = (count($historyEntries) > 1) ? $historyEntries[1] : null;
+$latestEntryForProof = !empty($historyEntries) ? $historyEntries[0] : null;
+$latestHasProof = $latestEntryForProof ? (bool)$latestEntryForProof['has_proof'] : false;
+
+$legitimacySummary = evaluateResultLegitimacy(
+    $prevEntryForLatest ? (float)$prevEntryForLatest['weight'] : null,
+    $prevEntryForLatest ? ($prevEntryForLatest['raw_date'] ?? null) : null,
+    $currentWeightVal !== null ? (float)$currentWeightVal : 0.0,
+    $latestEntryForProof ? ($latestEntryForProof['raw_date'] ?? null) : null,
+    $adherenceInfo['adherence_pct'],
+    $latestHasProof
+);
 
 $unread_count = 0;
 $latest_message = null;
@@ -1059,6 +1150,12 @@ a{color:inherit}
   flex-wrap:wrap;
   margin-bottom:16px;
 }
+.progress-badges-group{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
 .progress-status-pill{
   display:inline-flex;
   align-items:center;
@@ -1117,8 +1214,28 @@ a{color:inherit}
   padding:12px 16px;
   font-size:13.5px;
   color:var(--text);
-  margin-bottom:18px;
+  margin-bottom:10px;
   line-height:1.5;
+}
+.legitimacy-note-box{
+  background:#fffbeb;
+  border:1px solid #fde68a;
+  border-radius:14px;
+  padding:11px 16px;
+  font-size:12.5px;
+  color:#78350f;
+  margin-bottom:18px;
+  line-height:1.45;
+}
+.legitimacy-note-box.good{
+  background:#f0fdf4;
+  border-color:#bbf7d0;
+  color:#14532d;
+}
+.legitimacy-note-box.steady{
+  background:#f0f9ff;
+  border-color:#bae6fd;
+  color:#0c4a6e;
 }
 .progress-split-grid{
   display:grid;
@@ -1179,12 +1296,23 @@ a{color:inherit}
   padding:8px 6px;
   text-align:left;
   border-bottom:1px solid var(--border);
+  vertical-align:top;
 }
 .history-table th{
   color:var(--muted);
   font-size:11px;
   text-transform:uppercase;
 }
+.mini-flag{
+  display:inline-block;
+  padding:2px 8px;
+  border-radius:999px;
+  font-size:11px;
+  font-weight:700;
+}
+.mini-flag.good{background:#dcfce7;color:#15803d;}
+.mini-flag.steady{background:#e0f2fe;color:#0369a1;}
+.mini-flag.alert{background:#fef3c7;color:#b45309;}
 
 .meal-controls{
   display:flex;
@@ -1706,11 +1834,11 @@ a{color:inherit}
       </div>
     </section>
 
-    <!-- PROGRESS MONITOR (TRACKER, CHECK-IN & HISTORY) -->
+    <!-- PROGRESS MONITOR (TRACKER, PROOF/LEGITIMACY, CHECK-IN & HISTORY) -->
     <div class="section-title">
       <div>
         <h3>Progress Monitor</h3>
-        <p>Track whether you are progressing toward your goal based on weight, BMI, and meal adherence.</p>
+        <p>Track whether you are progressing toward your goal with adherence and result-legitimacy checks.</p>
       </div>
     </div>
 
@@ -1723,10 +1851,16 @@ a{color:inherit}
 
     <section class="progress-monitor-card" id="progressMonitorSection">
       <div class="progress-top-bar">
-        <span class="progress-status-pill <?php echo htmlspecialchars($progressSummary['tone']); ?>">
-          <i class="fa-solid fa-chart-line"></i>
-          <?php echo htmlspecialchars($progressSummary['status']); ?>
-        </span>
+        <div class="progress-badges-group">
+          <span class="progress-status-pill <?php echo htmlspecialchars($progressSummary['tone']); ?>">
+            <i class="fa-solid fa-chart-line"></i>
+            <?php echo htmlspecialchars($progressSummary['status']); ?>
+          </span>
+          <span class="progress-status-pill <?php echo htmlspecialchars($legitimacySummary['badge_tone']); ?>">
+            <i class="fa-solid fa-shield-check"></i>
+            <?php echo htmlspecialchars($legitimacySummary['legitimacy_status']); ?>
+          </span>
+        </div>
         <span class="progress-goal-text">Goal: <?php echo htmlspecialchars($userGoalText); ?></span>
       </div>
 
@@ -1784,9 +1918,13 @@ a{color:inherit}
         <strong>Guidance:</strong> <?php echo htmlspecialchars($progressSummary['guidance']); ?>
       </div>
 
+      <div class="legitimacy-note-box <?php echo htmlspecialchars($legitimacySummary['badge_tone']); ?>">
+        <strong>Result Legitimacy Check:</strong> <?php echo htmlspecialchars($legitimacySummary['reason']); ?>
+      </div>
+
       <div class="progress-split-grid">
         <div class="checkin-form-box">
-          <h4>Quick Progress Check-In</h4>
+          <h4>Quick Progress Check-In &amp; Proof</h4>
           <form method="POST" action="dashboard.php#progressMonitorSection">
             <div class="checkin-fields">
               <div class="checkin-field">
@@ -1800,8 +1938,8 @@ a{color:inherit}
                        value="<?php echo $currentHeightVal !== null ? htmlspecialchars((string)$currentHeightVal) : ''; ?>">
               </div>
               <div class="checkin-field full">
-                <label for="checkin_notes">Check-In Note (optional)</label>
-                <input type="text" id="checkin_notes" name="checkin_notes" maxlength="180" placeholder="e.g., Feeling energized, stayed on meal plan">
+                <label for="checkin_notes">Proof / Check-In Note (recommended)</label>
+                <input type="text" id="checkin_notes" name="checkin_notes" maxlength="180" placeholder="e.g., Followed meal plan all week, weighed in morning">
               </div>
             </div>
             <button type="submit" name="log_progress_checkin" class="btn btn-primary">Save Check-In</button>
@@ -1809,7 +1947,7 @@ a{color:inherit}
         </div>
 
         <div class="history-log-box">
-          <h4>Progress History</h4>
+          <h4>Progress &amp; Proof History</h4>
           <?php if (!empty($historyEntries)): ?>
             <div class="history-table-wrap">
               <table class="history-table">
@@ -1817,17 +1955,33 @@ a{color:inherit}
                   <tr>
                     <th>Date</th>
                     <th>Weight</th>
-                    <th>BMI</th>
-                    <th>Note</th>
+                    <th>Proof</th>
+                    <th>Check</th>
                   </tr>
                 </thead>
                 <tbody>
                   <?php foreach ($historyEntries as $hEntry): ?>
                     <tr>
                       <td><?php echo htmlspecialchars($hEntry['date_label']); ?></td>
-                      <td><?php echo htmlspecialchars(number_format((float)$hEntry['weight'], 1)); ?> kg</td>
-                      <td><?php echo $hEntry['bmi'] !== null ? htmlspecialchars($hEntry['bmi']) : '--'; ?></td>
-                      <td><?php echo htmlspecialchars($hEntry['notes'] !== '' ? $hEntry['notes'] : '-'); ?></td>
+                      <td>
+                        <?php echo htmlspecialchars(number_format((float)$hEntry['weight'], 1)); ?> kg
+                        <?php if ($hEntry['bmi'] !== null): ?>
+                          <br><span>BMI <?php echo htmlspecialchars($hEntry['bmi']); ?></span>
+                        <?php endif; ?>
+                      </td>
+                      <td>
+                        <?php if ($hEntry['notes'] !== ''): ?>
+                          <span class="mini-flag good">Note</span><br>
+                          <span><?php echo htmlspecialchars($hEntry['notes']); ?></span>
+                        <?php else: ?>
+                          <span class="mini-flag steady">No Note</span>
+                        <?php endif; ?>
+                      </td>
+                      <td>
+                        <span class="mini-flag <?php echo htmlspecialchars($hEntry['legitimacy_tone'] ?? 'steady'); ?>">
+                          <?php echo htmlspecialchars($hEntry['legitimacy_label'] ?? 'Logged'); ?>
+                        </span>
+                      </td>
                     </tr>
                   <?php endforeach; ?>
                 </tbody>
