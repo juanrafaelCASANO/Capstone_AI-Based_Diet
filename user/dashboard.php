@@ -40,6 +40,252 @@ function pickFirstCol($columns, $candidates, $fallback = null) {
     return $fallback;
 }
 
+function computeBmiSummary($heightCm, $weightKg) {
+    $h = (float)$heightCm;
+    $w = (float)$weightKg;
+    if ($h <= 0 || $w <= 0) {
+        return null;
+    }
+    $heightM = $h / 100.0;
+    $bmi = round($w / ($heightM * $heightM), 1);
+
+    if ($bmi < 18.5) {
+        $category = 'Underweight';
+    } elseif ($bmi < 25.0) {
+        $category = 'Normal';
+    } elseif ($bmi < 30.0) {
+        $category = 'Overweight';
+    } else {
+        $category = 'Obese';
+    }
+
+    return [
+        'bmi' => number_format($bmi, 1, '.', ''),
+        'category' => $category
+    ];
+}
+
+function evaluateMealAdherence($userRow) {
+    $completed = max(0, (int)($userRow['completed_meals'] ?? 0));
+    $total = 0;
+
+    $rawProgress = trim((string)($userRow['meal_progress'] ?? ''));
+    if ($rawProgress !== '') {
+        $decoded = json_decode($rawProgress, true);
+        if (is_array($decoded)) {
+            if (!empty($decoded['total_meals']) && is_numeric($decoded['total_meals'])) {
+                $total = max(0, (int)$decoded['total_meals']);
+            } elseif (isset($decoded['meals']) && is_array($decoded['meals'])) {
+                $total = count($decoded['meals']);
+            } elseif (!empty($decoded['days']) && is_numeric($decoded['days'])) {
+                $total = max(0, (int)$decoded['days']) * 3;
+            }
+        }
+    }
+
+    if ($total <= 0) {
+        $rawPlan = trim((string)($userRow['meal_plan'] ?? ''));
+        if ($rawPlan !== '') {
+            $decodedPlan = json_decode($rawPlan, true);
+            if (is_array($decodedPlan)) {
+                if (!empty($decodedPlan['days']) && is_array($decodedPlan['days'])) {
+                    foreach ($decodedPlan['days'] as $dayItem) {
+                        if (is_array($dayItem) && !empty($dayItem['meals']) && is_array($dayItem['meals'])) {
+                            $total += count($dayItem['meals']);
+                        } else {
+                            $total += 3;
+                        }
+                    }
+                } elseif (!empty($decodedPlan['plan_days']) && is_numeric($decodedPlan['plan_days'])) {
+                    $total = max(0, (int)$decodedPlan['plan_days']) * 3;
+                }
+            }
+        }
+    }
+
+    if ($total <= 0 && $completed > 0) {
+        $total = max($completed, 21);
+    }
+
+    $pct = $total > 0 ? round(min(100, ($completed / $total) * 100), 1) : 0.0;
+
+    return [
+        'completed_meals' => $completed,
+        'total_meals' => $total,
+        'adherence_pct' => $pct
+    ];
+}
+
+function fetchProgressHistory($conn, $userId, $currentWeight, $currentHeight) {
+    $entries = [];
+
+    if (dbTableExists($conn, 'progress_logs')) {
+        try {
+            $cols = dbTableColumns($conn, 'progress_logs');
+            $userCol = pickFirstCol($cols, ['user_id'], null);
+            $weightCol = pickFirstCol($cols, ['weight_kg', 'weight'], null);
+            $heightCol = pickFirstCol($cols, ['height_cm', 'height'], null);
+            $bmiCol = pickFirstCol($cols, ['bmi'], null);
+            $notesCol = pickFirstCol($cols, ['notes', 'note', 'remarks'], null);
+            $dateCol = pickFirstCol($cols, ['logged_at', 'created_at', 'logged_date', 'id'], null);
+
+            if ($userCol && $weightCol && $dateCol) {
+                $sql = "SELECT * FROM \"progress_logs\" WHERE \"{$userCol}\" = ? ORDER BY \"{$dateCol}\" DESC, \"id\" DESC LIMIT 10";
+                $stmt = $conn->prepare($sql);
+                $stmt->execute([$userId]);
+                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($rows as $r) {
+                    $w = isset($r[$weightCol]) && is_numeric($r[$weightCol]) ? (float)$r[$weightCol] : null;
+                    $h = ($heightCol && isset($r[$heightCol]) && is_numeric($r[$heightCol]) && (float)$r[$heightCol] > 0)
+                        ? (float)$r[$heightCol]
+                        : $currentHeight;
+                    $bmiVal = ($bmiCol && isset($r[$bmiCol]) && is_numeric($r[$bmiCol]) && (float)$r[$bmiCol] > 0)
+                        ? number_format((float)$r[$bmiCol], 1, '.', '')
+                        : (($h && $w) ? computeBmiSummary($h, $w)['bmi'] : null);
+                    $whenRaw = $r[$dateCol] ?? '';
+                    $whenLabel = $whenRaw !== '' ? date('M d, Y', strtotime((string)$whenRaw)) : 'Recent';
+
+                    if ($w !== null && $w > 0) {
+                        $entries[] = [
+                            'date_label' => $whenLabel,
+                            'weight' => round($w, 1),
+                            'height' => $h ? round($h, 1) : null,
+                            'bmi' => $bmiVal,
+                            'notes' => $notesCol ? trim((string)($r[$notesCol] ?? '')) : ''
+                        ];
+                    }
+                }
+            }
+        } catch (Exception $e) {
+            // Fall back to bmi_history or current snapshot
+        }
+    }
+
+    if (empty($entries) && dbTableExists($conn, 'bmi_history')) {
+        try {
+            $cols = dbTableColumns($conn, 'bmi_history');
+            $userCol = pickFirstCol($cols, ['user_id'], null);
+            $weightCol = pickFirstCol($cols, ['weight_kg', 'weight'], null);
+            $heightCol = pickFirstCol($cols, ['height_cm', 'height'], null);
+            $bmiCol = pickFirstCol($cols, ['bmi'], null);
+            $dateCol = pickFirstCol($cols, ['created_at', 'recorded_at', 'id'], null);
+
+            if ($userCol && $dateCol) {
+                $stmt = $conn->prepare("SELECT * FROM \"bmi_history\" WHERE \"{$userCol}\" = ? ORDER BY \"{$dateCol}\" DESC LIMIT 10");
+                $stmt->execute([$userId]);
+                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($rows as $r) {
+                    $w = ($weightCol && isset($r[$weightCol]) && is_numeric($r[$weightCol]) && (float)$r[$weightCol] > 0)
+                        ? (float)$r[$weightCol]
+                        : $currentWeight;
+                    $h = ($heightCol && isset($r[$heightCol]) && is_numeric($r[$heightCol]) && (float)$r[$heightCol] > 0)
+                        ? (float)$r[$heightCol]
+                        : $currentHeight;
+                    $bmiVal = ($bmiCol && isset($r[$bmiCol]) && is_numeric($r[$bmiCol]) && (float)$r[$bmiCol] > 0)
+                        ? number_format((float)$r[$bmiCol], 1, '.', '')
+                        : (($h && $w) ? computeBmiSummary($h, $w)['bmi'] : null);
+                    $whenRaw = $r[$dateCol] ?? '';
+                    $whenLabel = $whenRaw !== '' ? date('M d, Y', strtotime((string)$whenRaw)) : 'Recent';
+
+                    if ($w !== null && $w > 0) {
+                        $entries[] = [
+                            'date_label' => $whenLabel,
+                            'weight' => round($w, 1),
+                            'height' => $h ? round($h, 1) : null,
+                            'bmi' => $bmiVal,
+                            'notes' => ''
+                        ];
+                    }
+                }
+            }
+        } catch (Exception $e) {
+            // Ignore optional history error
+        }
+    }
+
+    if (empty($entries) && $currentWeight !== null && $currentWeight > 0) {
+        $bmiInfo = ($currentHeight && $currentHeight > 0) ? computeBmiSummary($currentHeight, $currentWeight) : null;
+        $entries[] = [
+            'date_label' => 'Current Profile',
+            'weight' => round((float)$currentWeight, 1),
+            'height' => $currentHeight ? round((float)$currentHeight, 1) : null,
+            'bmi' => $bmiInfo ? $bmiInfo['bmi'] : null,
+            'notes' => 'Baseline metric from profile'
+        ];
+    }
+
+    return $entries;
+}
+
+function evaluateProgressMonitor($goalText, $startWeight, $currentWeight, $adherencePct) {
+    $goal = strtolower(trim((string)$goalText));
+    $weightDelta = ($startWeight !== null && $currentWeight !== null)
+        ? round((float)$currentWeight - (float)$startWeight, 1)
+        : null;
+
+    $status = 'Needs Check-In';
+    $tone = 'neutral';
+    $guidance = 'Log your current weight and complete planned meals to track your progress accurately.';
+
+    if ($weightDelta !== null) {
+        if (strpos($goal, 'lose') !== false || strpos($goal, 'loss') !== false) {
+            if ($weightDelta <= -0.3 && $adherencePct >= 60) {
+                $status = 'Progressing Well';
+                $tone = 'good';
+                $guidance = "Great momentum: weight changed by {$weightDelta} kg with {$adherencePct}% meal adherence toward weight loss.";
+            } elseif ($weightDelta > 0.5) {
+                $status = 'Needs Adjustment';
+                $tone = 'alert';
+                $guidance = "Weight moved by +{$weightDelta} kg; review portion sizes, daily calories, or message a nutritionist.";
+            } else {
+                $status = 'Steady / Monitoring';
+                $tone = 'steady';
+                $guidance = "Weight delta is {$weightDelta} kg with {$adherencePct}% meal adherence. Stay consistent with your meal plan.";
+            }
+        } elseif (strpos($goal, 'gain') !== false || strpos($goal, 'muscle') !== false) {
+            if ($weightDelta >= 0.3 && $adherencePct >= 60) {
+                $status = 'Progressing Well';
+                $tone = 'good';
+                $guidance = "Steady progress: weight increased by +{$weightDelta} kg with {$adherencePct}% meal adherence.";
+            } elseif ($weightDelta < -0.5) {
+                $status = 'Needs Adjustment';
+                $tone = 'alert';
+                $guidance = "Weight dropped by {$weightDelta} kg; check calorie intake and meal completion.";
+            } else {
+                $status = 'Steady / Monitoring';
+                $tone = 'steady';
+                $guidance = "Weight delta is {$weightDelta} kg with {$adherencePct}% meal adherence. Keep up your daily meals.";
+            }
+        } else {
+            if (abs($weightDelta) <= 0.8 && $adherencePct >= 60) {
+                $status = 'On Track (Maintaining)';
+                $tone = 'good';
+                $guidance = "Your weight is staying stable ({$weightDelta} kg change) with {$adherencePct}% meal adherence.";
+            } elseif (abs($weightDelta) > 0.8) {
+                $status = 'Needs Adjustment';
+                $tone = 'alert';
+                $guidance = "Weight shifted by {$weightDelta} kg from baseline; check daily calorie balance and meal adherence.";
+            } else {
+                $status = 'Steady / Monitoring';
+                $tone = 'steady';
+                $guidance = "Weight delta is {$weightDelta} kg with {$adherencePct}% meal adherence. Keep logging consistently.";
+            }
+        }
+    } elseif ($adherencePct > 0) {
+        $status = $adherencePct >= 70 ? 'Active on Meal Plan' : 'Steady / Monitoring';
+        $tone = $adherencePct >= 70 ? 'good' : 'steady';
+        $guidance = "Meal adherence is at {$adherencePct}%. Log your current weight to monitor body metric trends.";
+    }
+
+    return [
+        'status' => $status,
+        'tone' => $tone,
+        'weight_delta' => $weightDelta,
+        'adherence_pct' => $adherencePct,
+        'guidance' => $guidance
+    ];
+}
+
 function normalizeMealImageUrl($rawImg) {
     $img = trim((string)$rawImg);
     if ($img === '') {
@@ -399,15 +645,163 @@ if (isset($_GET['action']) && $_GET['action'] === 'latest_meals') {
     exit;
 }
 
-$stmt = $conn->prepare("SELECT fullname FROM users WHERE id = ?");
+$progressFlashSuccess = "";
+$progressFlashError = "";
+
+$userCols = dbTableColumns($conn, 'users');
+$heightCol = pickFirstCol($userCols, ['height', 'height_cm'], null);
+$weightCol = pickFirstCol($userCols, ['weight', 'weight_kg'], null);
+$bmiCol = pickFirstCol($userCols, ['bmi'], null);
+$bmiCatCol = pickFirstCol($userCols, ['bmi_category'], null);
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['log_progress_checkin'])) {
+    $weightRaw = trim((string)($_POST['checkin_weight'] ?? ''));
+    $heightRaw = trim((string)($_POST['checkin_height'] ?? ''));
+    $notesRaw = trim((string)($_POST['checkin_notes'] ?? ''));
+
+    if ($weightRaw === '' || !is_numeric($weightRaw) || (float)$weightRaw < 20 || (float)$weightRaw > 400) {
+        $progressFlashError = "Please enter a valid weight between 20 kg and 400 kg.";
+    } elseif ($heightRaw !== '' && (!is_numeric($heightRaw) || (float)$heightRaw < 50 || (float)$heightRaw > 260)) {
+        $progressFlashError = "Height must be between 50 cm and 260 cm.";
+    } else {
+        $newWeight = round((float)$weightRaw, 2);
+        $newHeight = ($heightRaw !== '') ? round((float)$heightRaw, 2) : null;
+
+        $curStmt = $conn->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
+        $curStmt->execute([$user_id]);
+        $curRow = $curStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
+        $effectiveHeight = $newHeight;
+        if ($effectiveHeight === null && $heightCol && isset($curRow[$heightCol]) && is_numeric($curRow[$heightCol]) && (float)$curRow[$heightCol] > 0) {
+            $effectiveHeight = (float)$curRow[$heightCol];
+        }
+
+        $bmiInfo = ($effectiveHeight && $effectiveHeight > 0) ? computeBmiSummary($effectiveHeight, $newWeight) : null;
+
+        $setParts = [];
+        $params = [];
+
+        if ($weightCol) {
+            $setParts[] = "\"{$weightCol}\" = ?";
+            $params[] = $newWeight;
+        }
+        if ($newHeight !== null && $heightCol) {
+            $setParts[] = "\"{$heightCol}\" = ?";
+            $params[] = $newHeight;
+        }
+        if ($bmiCol) {
+            $setParts[] = "\"{$bmiCol}\" = ?";
+            $params[] = $bmiInfo ? (float)$bmiInfo['bmi'] : null;
+        }
+        if ($bmiCatCol) {
+            $setParts[] = "\"{$bmiCatCol}\" = ?";
+            $params[] = $bmiInfo ? $bmiInfo['category'] : null;
+        }
+
+        try {
+            if (!empty($setParts)) {
+                $params[] = $user_id;
+                $upd = $conn->prepare("UPDATE users SET " . implode(', ', $setParts) . " WHERE id = ?");
+                $upd->execute($params);
+            }
+
+            if ($bmiInfo && dbTableExists($conn, 'bmi_history')) {
+                try {
+                    $histCols = dbTableColumns($conn, 'bmi_history');
+                    if (in_array('user_id', $histCols, true) && in_array('bmi', $histCols, true)) {
+                        $insCols = ['user_id', 'bmi'];
+                        $insVals = [$user_id, (float)$bmiInfo['bmi']];
+                        if (in_array('weight', $histCols, true)) { $insCols[] = 'weight'; $insVals[] = $newWeight; }
+                        elseif (in_array('weight_kg', $histCols, true)) { $insCols[] = 'weight_kg'; $insVals[] = $newWeight; }
+                        if ($effectiveHeight !== null) {
+                            if (in_array('height', $histCols, true)) { $insCols[] = 'height'; $insVals[] = $effectiveHeight; }
+                            elseif (in_array('height_cm', $histCols, true)) { $insCols[] = 'height_cm'; $insVals[] = $effectiveHeight; }
+                        }
+                        if (in_array('bmi_category', $histCols, true)) {
+                            $insCols[] = 'bmi_category';
+                            $insVals[] = $bmiInfo['category'];
+                        }
+                        $ph = implode(', ', array_fill(0, count($insCols), '?'));
+                        $histStmt = $conn->prepare("INSERT INTO \"bmi_history\" (" . implode(', ', $insCols) . ") VALUES ({$ph})");
+                        $histStmt->execute($insVals);
+                    }
+                } catch (Exception $e) {
+                    // Ignore optional bmi_history insert error
+                }
+            }
+
+            if (dbTableExists($conn, 'progress_logs')) {
+                try {
+                    $pCols = dbTableColumns($conn, 'progress_logs');
+                    $pUserCol = pickFirstCol($pCols, ['user_id'], null);
+                    $pWeightCol = pickFirstCol($pCols, ['weight_kg', 'weight'], null);
+                    if ($pUserCol && $pWeightCol) {
+                        $insCols = [$pUserCol, $pWeightCol];
+                        $insVals = [$user_id, $newWeight];
+                        $pHeightCol = pickFirstCol($pCols, ['height_cm', 'height'], null);
+                        if ($pHeightCol && $effectiveHeight !== null) {
+                            $insCols[] = $pHeightCol;
+                            $insVals[] = $effectiveHeight;
+                        }
+                        if (in_array('bmi', $pCols, true) && $bmiInfo) {
+                            $insCols[] = 'bmi';
+                            $insVals[] = (float)$bmiInfo['bmi'];
+                        }
+                        $pNotesCol = pickFirstCol($pCols, ['notes', 'note', 'remarks'], null);
+                        if ($pNotesCol && $notesRaw !== '') {
+                            $insCols[] = $pNotesCol;
+                            $insVals[] = $notesRaw;
+                        }
+                        $ph = implode(', ', array_fill(0, count($insCols), '?'));
+                        $pStmt = $conn->prepare("INSERT INTO \"progress_logs\" (" . implode(', ', $insCols) . ") VALUES ({$ph})");
+                        $pStmt->execute($insVals);
+                    }
+                } catch (Exception $e) {
+                    // Ignore optional progress_logs insert error
+                }
+            }
+
+            $progressFlashSuccess = "Progress check-in saved (" . number_format($newWeight, 1) . " kg" . ($bmiInfo ? ", BMI " . $bmiInfo['bmi'] : "") . ").";
+        } catch (Exception $e) {
+            $progressFlashError = "Unable to save progress check-in right now.";
+        }
+    }
+}
+
+$stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
 $stmt->execute([$user_id]);
-$user = $stmt->fetch();
+$user = $stmt->fetch(PDO::FETCH_ASSOC);
 
 if (!$user) {
     session_destroy();
     header("Location: ../auth/login.php?error=user_not_found");
     exit;
 }
+
+$currentHeightVal = ($heightCol && isset($user[$heightCol]) && is_numeric($user[$heightCol]) && (float)$user[$heightCol] > 0)
+    ? (float)$user[$heightCol]
+    : null;
+$currentWeightVal = ($weightCol && isset($user[$weightCol]) && is_numeric($user[$weightCol]) && (float)$user[$weightCol] > 0)
+    ? (float)$user[$weightCol]
+    : null;
+$currentBmiInfo = ($currentHeightVal && $currentWeightVal)
+    ? computeBmiSummary($currentHeightVal, $currentWeightVal)
+    : null;
+
+$adherenceInfo = evaluateMealAdherence($user);
+$historyEntries = fetchProgressHistory($conn, $user_id, $currentWeightVal, $currentHeightVal);
+
+$startWeightVal = $currentWeightVal;
+if (!empty($historyEntries)) {
+    $oldestEntry = end($historyEntries);
+    if (isset($oldestEntry['weight']) && is_numeric($oldestEntry['weight']) && (float)$oldestEntry['weight'] > 0) {
+        $startWeightVal = (float)$oldestEntry['weight'];
+    }
+    reset($historyEntries);
+}
+
+$userGoalText = trim((string)($user['goal'] ?? 'Maintain Weight')) ?: 'Maintain Weight';
+$progressSummary = evaluateProgressMonitor($userGoalText, $startWeightVal, $currentWeightVal, $adherenceInfo['adherence_pct']);
 
 $unread_count = 0;
 $latest_message = null;
@@ -631,6 +1025,166 @@ a{color:inherit}
 .section-title{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:30px 0 14px;flex-wrap:wrap}
 .section-title h3{margin:0;font-size:18px}
 .section-title p{margin:3px 0 0;color:var(--muted);font-size:13px}
+
+/* PROGRESS MONITOR SECTION */
+.progress-banner-alert{
+  padding:12px 16px;
+  border-radius:12px;
+  font-size:13.5px;
+  font-weight:650;
+  margin-bottom:14px;
+}
+.progress-banner-alert.success{
+  background:#dcfce7;
+  color:#166534;
+  border:1px solid #bbf7d0;
+}
+.progress-banner-alert.error{
+  background:#fef2f2;
+  color:#b91c1c;
+  border:1px solid #fecaca;
+}
+.progress-monitor-card{
+  background:var(--card);
+  border:1px solid var(--border);
+  border-radius:20px;
+  padding:22px;
+  box-shadow:0 8px 24px rgba(27,61,48,.06);
+}
+.progress-top-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  margin-bottom:16px;
+}
+.progress-status-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  padding:6px 14px;
+  border-radius:999px;
+  font-size:12.5px;
+  font-weight:800;
+}
+.progress-status-pill.good{background:#dcfce7;color:#15803d;}
+.progress-status-pill.steady{background:#e0f2fe;color:#0369a1;}
+.progress-status-pill.alert{background:#fef3c7;color:#b45309;}
+.progress-status-pill.neutral{background:#f1f5f9;color:#475569;}
+.progress-goal-text{
+  font-size:13px;
+  color:var(--muted);
+  font-weight:650;
+}
+.progress-metrics-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:14px;
+  margin-bottom:16px;
+}
+.progress-metric-box{
+  background:var(--cream);
+  border:1px solid var(--border);
+  border-radius:14px;
+  padding:14px 16px;
+}
+.progress-metric-box small{
+  display:block;
+  font-size:11px;
+  font-weight:800;
+  text-transform:uppercase;
+  color:var(--muted);
+  letter-spacing:.04em;
+}
+.progress-metric-box strong{
+  display:block;
+  font-size:20px;
+  font-weight:800;
+  color:var(--text);
+  margin-top:4px;
+}
+.progress-metric-box span{
+  display:block;
+  font-size:12px;
+  color:var(--muted);
+  margin-top:3px;
+}
+.progress-guidance-box{
+  background:#f4f9f6;
+  border:1px solid #d9ebe1;
+  border-radius:14px;
+  padding:12px 16px;
+  font-size:13.5px;
+  color:var(--text);
+  margin-bottom:18px;
+  line-height:1.5;
+}
+.progress-split-grid{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:18px;
+  align-items:start;
+}
+.checkin-form-box, .history-log-box{
+  background:var(--cream);
+  border:1px solid var(--border);
+  border-radius:16px;
+  padding:16px;
+}
+.checkin-form-box h4, .history-log-box h4{
+  margin:0 0 12px;
+  font-size:15px;
+  font-weight:800;
+  color:var(--text);
+}
+.checkin-fields{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px;
+  margin-bottom:10px;
+}
+.checkin-field{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.checkin-field.full{
+  grid-column:1 / -1;
+}
+.checkin-field label{
+  font-size:12px;
+  font-weight:700;
+  color:var(--text);
+}
+.checkin-field input{
+  width:100%;
+  padding:9px 12px;
+  border-radius:10px;
+  border:1px solid var(--border);
+  background:#fff;
+  color:var(--text);
+  font-size:13.5px;
+}
+.history-table-wrap{
+  max-height:220px;
+  overflow-y:auto;
+}
+.history-table{
+  width:100%;
+  border-collapse:collapse;
+  font-size:12.5px;
+}
+.history-table th, .history-table td{
+  padding:8px 6px;
+  text-align:left;
+  border-bottom:1px solid var(--border);
+}
+.history-table th{
+  color:var(--muted);
+  font-size:11px;
+  text-transform:uppercase;
+}
 
 .meal-controls{
   display:flex;
@@ -1047,6 +1601,8 @@ a{color:inherit}
 @media(max-width:900px){
   .sidebar{width:240px;flex-basis:240px}
   .hero{grid-template-columns:1fr}
+  .progress-metrics-grid{grid-template-columns:1fr}
+  .progress-split-grid{grid-template-columns:1fr}
   .quick-grid{grid-template-columns:1fr}
 }
 @media(max-width:720px){
@@ -1066,6 +1622,7 @@ a{color:inherit}
   .profile-name{display:none}
   .meal-plan-grid{grid-template-columns:1fr}
   .macro-row{grid-template-columns:1fr}
+  .checkin-fields{grid-template-columns:1fr}
   .cards{grid-template-columns:1fr}
   .hero{padding:22px;border-radius:19px}
   .hero h2{font-size:29px}
@@ -1146,6 +1703,140 @@ a{color:inherit}
           <canvas id="mascotCanvas" width="320" height="290"></canvas>
         </div>
         <span>Kabi - Your AI Nutrition Companion</span>
+      </div>
+    </section>
+
+    <!-- PROGRESS MONITOR (TRACKER, CHECK-IN & HISTORY) -->
+    <div class="section-title">
+      <div>
+        <h3>Progress Monitor</h3>
+        <p>Track whether you are progressing toward your goal based on weight, BMI, and meal adherence.</p>
+      </div>
+    </div>
+
+    <?php if ($progressFlashSuccess !== ""): ?>
+      <div class="progress-banner-alert success"><?php echo htmlspecialchars($progressFlashSuccess); ?></div>
+    <?php endif; ?>
+    <?php if ($progressFlashError !== ""): ?>
+      <div class="progress-banner-alert error"><?php echo htmlspecialchars($progressFlashError); ?></div>
+    <?php endif; ?>
+
+    <section class="progress-monitor-card" id="progressMonitorSection">
+      <div class="progress-top-bar">
+        <span class="progress-status-pill <?php echo htmlspecialchars($progressSummary['tone']); ?>">
+          <i class="fa-solid fa-chart-line"></i>
+          <?php echo htmlspecialchars($progressSummary['status']); ?>
+        </span>
+        <span class="progress-goal-text">Goal: <?php echo htmlspecialchars($userGoalText); ?></span>
+      </div>
+
+      <div class="progress-metrics-grid">
+        <div class="progress-metric-box">
+          <small>Weight Trend</small>
+          <strong>
+            <?php if ($currentWeightVal !== null): ?>
+              <?php echo htmlspecialchars(number_format($currentWeightVal, 1)); ?> kg
+            <?php else: ?>
+              N/A
+            <?php endif; ?>
+          </strong>
+          <span>
+            <?php if ($progressSummary['weight_delta'] !== null && $startWeightVal !== null): ?>
+              <?php
+                $delta = $progressSummary['weight_delta'];
+                $deltaStr = ($delta > 0 ? '+' : '') . number_format($delta, 1) . ' kg';
+              ?>
+              Start: <?php echo htmlspecialchars(number_format($startWeightVal, 1)); ?> kg (<?php echo htmlspecialchars($deltaStr); ?>)
+            <?php else: ?>
+              Log weight to track delta
+            <?php endif; ?>
+          </span>
+        </div>
+
+        <div class="progress-metric-box">
+          <small>Current BMI</small>
+          <strong>
+            <?php if ($currentBmiInfo): ?>
+              <?php echo htmlspecialchars($currentBmiInfo['bmi']); ?>
+            <?php else: ?>
+              --
+            <?php endif; ?>
+          </strong>
+          <span>
+            <?php if ($currentBmiInfo): ?>
+              <?php echo htmlspecialchars($currentBmiInfo['category']); ?> (<?php echo htmlspecialchars($currentHeightVal); ?> cm)
+            <?php else: ?>
+              Set height &amp; weight to compute BMI
+            <?php endif; ?>
+          </span>
+        </div>
+
+        <div class="progress-metric-box">
+          <small>Meal Adherence</small>
+          <strong><?php echo htmlspecialchars(number_format($adherenceInfo['adherence_pct'], 1)); ?>%</strong>
+          <span>
+            <?php echo (int)$adherenceInfo['completed_meals']; ?> of <?php echo (int)$adherenceInfo['total_meals']; ?> meals completed
+          </span>
+        </div>
+      </div>
+
+      <div class="progress-guidance-box">
+        <strong>Guidance:</strong> <?php echo htmlspecialchars($progressSummary['guidance']); ?>
+      </div>
+
+      <div class="progress-split-grid">
+        <div class="checkin-form-box">
+          <h4>Quick Progress Check-In</h4>
+          <form method="POST" action="dashboard.php#progressMonitorSection">
+            <div class="checkin-fields">
+              <div class="checkin-field">
+                <label for="checkin_weight">Current Weight (kg)</label>
+                <input type="number" step="0.1" min="20" max="400" id="checkin_weight" name="checkin_weight"
+                       value="<?php echo $currentWeightVal !== null ? htmlspecialchars((string)$currentWeightVal) : ''; ?>" required>
+              </div>
+              <div class="checkin-field">
+                <label for="checkin_height">Height (cm, optional)</label>
+                <input type="number" step="0.1" min="50" max="260" id="checkin_height" name="checkin_height"
+                       value="<?php echo $currentHeightVal !== null ? htmlspecialchars((string)$currentHeightVal) : ''; ?>">
+              </div>
+              <div class="checkin-field full">
+                <label for="checkin_notes">Check-In Note (optional)</label>
+                <input type="text" id="checkin_notes" name="checkin_notes" maxlength="180" placeholder="e.g., Feeling energized, stayed on meal plan">
+              </div>
+            </div>
+            <button type="submit" name="log_progress_checkin" class="btn btn-primary">Save Check-In</button>
+          </form>
+        </div>
+
+        <div class="history-log-box">
+          <h4>Progress History</h4>
+          <?php if (!empty($historyEntries)): ?>
+            <div class="history-table-wrap">
+              <table class="history-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Weight</th>
+                    <th>BMI</th>
+                    <th>Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <?php foreach ($historyEntries as $hEntry): ?>
+                    <tr>
+                      <td><?php echo htmlspecialchars($hEntry['date_label']); ?></td>
+                      <td><?php echo htmlspecialchars(number_format((float)$hEntry['weight'], 1)); ?> kg</td>
+                      <td><?php echo $hEntry['bmi'] !== null ? htmlspecialchars($hEntry['bmi']) : '--'; ?></td>
+                      <td><?php echo htmlspecialchars($hEntry['notes'] !== '' ? $hEntry['notes'] : '-'); ?></td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+            </div>
+          <?php else: ?>
+            <p class="meal-empty-sub">No check-in history yet. Submit a check-in on the left to start tracking.</p>
+          <?php endif; ?>
+        </div>
       </div>
     </section>
 
@@ -1240,7 +1931,7 @@ a{color:inherit}
       </a>
       <a class="quick" href="profile.php">
         <b>👤 Edit Profile</b>
-        <span>Update preferences & body metrics.</span>
+        <span>Update preferences &amp; body metrics.</span>
       </a>
     </section>
   </main>
