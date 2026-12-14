@@ -119,8 +119,8 @@ $error = "";
 $show_form = false;
 
 $userCols = !$is_nutritionist ? dbTableColumns($conn, 'users') : [];
-$hasHeightCol = in_array('height_cm', $userCols, true);
-$hasWeightCol = in_array('weight_kg', $userCols, true);
+$heightColName = in_array('height', $userCols, true) ? 'height' : (in_array('height_cm', $userCols, true) ? 'height_cm' : null);
+$weightColName = in_array('weight', $userCols, true) ? 'weight' : (in_array('weight_kg', $userCols, true) ? 'weight_kg' : null);
 $hasBmiCol = in_array('bmi', $userCols, true);
 $hasBmiCatCol = in_array('bmi_category', $userCols, true);
 $hasUserPicCol = in_array('profile_pic', $userCols, true);
@@ -188,8 +188,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                     $error = "Failed to update profile in database.";
                 }
             } else {
-                $heightInput = trim((string)($_POST['height_cm'] ?? ''));
-                $weightInput = trim((string)($_POST['weight_kg'] ?? ''));
+                $heightRaw = $_POST['height_cm'] ?? ($_POST['height'] ?? '');
+                $weightRaw = $_POST['weight_kg'] ?? ($_POST['weight'] ?? '');
+                $heightInput = trim((string)$heightRaw);
+                $weightInput = trim((string)$weightRaw);
 
                 $heightVal = null;
                 $weightVal = null;
@@ -227,12 +229,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                         $setClauses[] = "profile_pic = ?";
                         $params[] = $uploadedFileName;
                     }
-                    if ($hasHeightCol) {
-                        $setClauses[] = "height_cm = ?";
+                    if ($heightColName !== null) {
+                        $setClauses[] = "{$heightColName} = ?";
                         $params[] = $heightVal;
                     }
-                    if ($hasWeightCol) {
-                        $setClauses[] = "weight_kg = ?";
+                    if ($weightColName !== null) {
+                        $setClauses[] = "{$weightColName} = ?";
                         $params[] = $weightVal;
                     }
                     if ($hasBmiCol) {
@@ -256,7 +258,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                                     $insCols = ['user_id', 'bmi'];
                                     $insVals = [$account_id, (float)$computedBmi['bmi']];
                                     if (in_array('height_cm', $histCols, true)) { $insCols[] = 'height_cm'; $insVals[] = $heightVal; }
+                                    elseif (in_array('height', $histCols, true)) { $insCols[] = 'height'; $insVals[] = $heightVal; }
                                     if (in_array('weight_kg', $histCols, true)) { $insCols[] = 'weight_kg'; $insVals[] = $weightVal; }
+                                    elseif (in_array('weight', $histCols, true)) { $insCols[] = 'weight'; $insVals[] = $weightVal; }
                                     if (in_array('bmi_category', $histCols, true)) { $insCols[] = 'bmi_category'; $insVals[] = $computedBmi['category']; }
                                     $placeholders = implode(', ', array_fill(0, count($insCols), '?'));
                                     $histStmt = $conn->prepare("INSERT INTO bmi_history (" . implode(', ', $insCols) . ") VALUES ({$placeholders})");
@@ -320,8 +324,11 @@ $displayPhone = $profile['phone'] ?? '';
 $profilePicFile = $profile['profile_pic'] ?? '';
 $hasProfilePic = ($profilePicFile !== '' && file_exists('../uploads/profile_pics/' . $profilePicFile));
 
-$heightDisplay = (!$is_nutritionist && isset($profile['height_cm']) && $profile['height_cm'] !== null && $profile['height_cm'] !== '') ? (float)$profile['height_cm'] : null;
-$weightDisplay = (!$is_nutritionist && isset($profile['weight_kg']) && $profile['weight_kg'] !== null && $profile['weight_kg'] !== '') ? (float)$profile['weight_kg'] : null;
+$rawHeight = $profile['height'] ?? ($profile['height_cm'] ?? null);
+$rawWeight = $profile['weight'] ?? ($profile['weight_kg'] ?? null);
+
+$heightDisplay = (!$is_nutritionist && $rawHeight !== null && $rawHeight !== '' && is_numeric($rawHeight) && (float)$rawHeight > 0) ? (float)$rawHeight : null;
+$weightDisplay = (!$is_nutritionist && $rawWeight !== null && $rawWeight !== '' && is_numeric($rawWeight) && (float)$rawWeight > 0) ? (float)$rawWeight : null;
 $bmiInfo = (!$is_nutritionist && $heightDisplay !== null && $weightDisplay !== null) ? computeBmiDetails($heightDisplay, $weightDisplay) : null;
 
 $certCheck = $is_nutritionist ? validateLicenseFormat($profile['certification'] ?? '') : null;
