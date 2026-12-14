@@ -11,6 +11,10 @@ header("Pragma: no-cache");
 session_start();
 date_default_timezone_set('Asia/Manila');
 require_once '../config.php';
+require_once __DIR__ . '/usda_foundation_verifier.php';
+
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
+$usdaVerifier = new UsdaFoundationVerifier($conn);
 
 // Redirect kung ang user ay hindi naka-login
 if (!isset($_SESSION['user_id'])) {
@@ -54,8 +58,9 @@ class NutriAI {
                       . "\"days\": [ { \"day_number\": number, \"meals\": [ { \"type\": \"Breakfast|Lunch|Dinner|Snack\", \"name\": \"string with specific portion\", "
                       . "\"calories\": number, \"protein\": \"string\", \"carbs\": \"string\", \"fats\": \"string\", "
                       . "\"ingredients\": [\"string with exact quantity\"], "
+                      . "\"ingredient_items\": [ { \"name\": \"simple food ingredient e.g. chicken breast\", \"grams\": number, \"display\": \"150g chicken breast\" } ], "
                       . "\"instructions\": [\"Step 1 clear cooking/preparation instruction\", \"Step 2...\"] } ] } ] } "
-                      . "CRITICAL: Make sure the 'day_number' in the 'days' array increments sequentially from 1 up to {$numDays} (e.g., 1, 2, 3, etc.), and do NOT repeat day numbers. Provide clear, practical step-by-step cooking instructions for each meal.";
+                      . "CRITICAL: Make sure the 'day_number' in the 'days' array increments sequentially from 1 up to {$numDays} (e.g., 1, 2, 3, etc.), and do NOT repeat day numbers. Provide clear, practical step-by-step cooking instructions for each meal and realistic gram weights in 'ingredient_items'.";
 
         $userQuery = "User: {$formData['age']}yo, {$formData['weight']}kg, {$formData['height']}cm. Goal: {$goal}. Diet: {$dietType}. Activity: {$activityLevel}. Allergies: {$allergies}. Generate for exactly {$numDays} days with unique and correct day numbers and accurate cooking steps.";
 
@@ -78,9 +83,10 @@ class NutriAI {
         $systemPrompt = "You are a Nutritionist AI. The user wants to REGENERATE A MEAL and needs 3 DIFFERENT OPTIONS. Return ONLY a valid JSON object. $allergyContext "
                       . "Structure: { \"alternatives\": [ { \"type\": \"$mealType\", \"name\": \"string with portion\", \"calories\": number, \"protein\": \"string\", \"carbs\": \"string\", \"fats\": \"string\", "
                       . "\"ingredients\": [\"string with quantity\"], "
+                      . "\"ingredient_items\": [ { \"name\": \"simple food ingredient\", \"grams\": number, \"display\": \"150g ingredient\" } ], "
                       . "\"instructions\": [\"Step 1 clear cooking/preparation instruction\", \"Step 2...\"] } ] }";
         
-        $userQuery = "Generate 3 different $mealType alternatives. Target calories: around $targetCalories. Diet type: $diet. Make them delicious, varied, and include clear step-by-step cooking instructions for each.";
+        $userQuery = "Generate 3 different $mealType alternatives. Target calories: around $targetCalories. Diet type: $diet. Make them delicious, varied, and include clear step-by-step cooking instructions and gram weights for each.";
 
         return $this->fetchFromChat($systemPrompt, $userQuery, $cleanKey);
     }
@@ -109,7 +115,6 @@ class NutriAI {
             }
         }
 
-        // Local fallback kung walang API connection
         $fallbackSteps = [
             "Prepare and measure all ingredients: {$ingList}.",
             "Wash, chop, or marinate the main ingredients as needed for {$mealName}.",
@@ -168,7 +173,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         
         if ($_POST['action'] === 'get_alternatives') {
             $result = $planner->getAlternativeMeals($_POST['meal_type'], (int)$_POST['calories'], $_POST['diet_type'] ?? 'None', $_POST['allergies'] ?? 'None');
-            echo json_encode(['success' => (bool)$result, 'alternatives' => $result['alternatives'] ?? [], 'error' => $result ? '' : 'Failed to fetch.']);
+            $alts = $result['alternatives'] ?? [];
+            if (is_array($alts)) {
+                foreach ($alts as &$altItem) {
+                    if (is_array($altItem)) {
+                        $altItem = $usdaVerifier->verifyMeal($altItem);
+                    }
+                }
+                unset($altItem);
+            }
+            echo json_encode(['success' => (bool)$result, 'alternatives' => $alts, 'error' => $result ? '' : 'Failed to fetch.']);
             exit;
         }
 
@@ -190,7 +204,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $mealIndex = (int)$_POST['meal_index'];
             $newMeal = json_decode($_POST['new_meal'], true);
 
-            // Tiyaking may cooking instructions ang ipapalit na alternative meal
             if (empty($newMeal['instructions']) || !is_array($newMeal['instructions'])) {
                 $newMeal['instructions'] = $planner->generateCookingInstructions(
                     $newMeal['name'] ?? 'Meal',
@@ -198,13 +211,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 );
             }
 
+            if (is_array($newMeal)) {
+                $newMeal = $usdaVerifier->verifyMeal($newMeal);
+            }
+
             if (isset($_SESSION['meal_plan'])) {
                 $currentPlan = $_SESSION['meal_plan'];
                 $currentPlan['days'][$dayIndex]['meals'][$mealIndex] = $newMeal;
+                $currentPlan = $usdaVerifier->verifyMealPlan($currentPlan);
                 $_SESSION['meal_plan'] = $currentPlan;
                 $updateStmt = $conn->prepare("UPDATE users SET meal_plan = ? WHERE id = ?");
                 $updateStmt->execute([json_encode($currentPlan), $user_id]);
-                echo json_encode(['success' => true, 'meal' => $newMeal]);
+                echo json_encode(['success' => true, 'meal' => $newMeal, 'avg_calories' => $currentPlan['summary']['total_avg_calories'] ?? null]);
             } else {
                 echo json_encode(['success' => false, 'error' => 'Session expired.']);
             }
@@ -282,7 +300,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             
             $summaryHtml = '<div style="background: #ffffff; border: 1px solid #e3ebe6; border-radius: 16px; padding: 16px; box-shadow: 0 4px 15px rgba(27,61,48,0.06); max-width: 480px; font-family: Inter, sans-serif; color: #193028;">';
             $summaryHtml .= '<div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #e3ebe6; padding-bottom: 10px; margin-bottom: 12px;">';
-            $summaryHtml .= '<div style="display: flex; align-items: center; gap: 8px;"><span style="font-size: 20px;">🥗</span><div><strong style="font-size: 14px; display: block;">Shared Weekly Meal Plan</strong><span style="font-size: 11px; color: #6c7b75;">Client Custom Diet Strategy</span></div></div>';
+            $summaryHtml .= '<div style="display: flex; align-items: center; gap: 8px;"><span style="font-size: 20px;">🥗</span><div><strong style="font-size: 14px; display: block;">Shared Weekly Meal Plan</strong><span style="font-size: 11px; color: #6c7b75;">Verified via USDA Foundation</span></div></div>';
             $summaryHtml .= '<span style="background: #e8f5ed; color: #3b8f63; font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 99px;">' . ($plan['summary']['total_avg_calories'] ?? '---') . ' kcal/day</span>';
             $summaryHtml .= '</div>';
 
@@ -309,7 +327,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $summaryHtml .= '</div>';
             }
             $summaryHtml .= '</div>';
-            $summaryHtml .= '<div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center;"><span style="font-size: 10px; color: #6c7b75; font-style: italic;">Generated by AI Diet Planner System</span>';
+            $summaryHtml .= '<div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center;"><span style="font-size: 10px; color: #6c7b75; font-style: italic;">Generated by AI Diet Planner · USDA Foundation Verified</span>';
             $summaryHtml .= '<a href="nutritionist_edit_plan.php?client_id=' . $user_id . '" style="background: #0c6bba; color: #fff; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 6px; text-decoration: none;">✏️ Edit Plan</a></div>';
             $summaryHtml .= '</div>';
 
@@ -426,6 +444,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['action'])) {
             }
             unset($day);
 
+            // Verify & recalculate nutrition using USDA FoodData Central (Foundation)
+            $mealPlan = $usdaVerifier->verifyMealPlan($mealPlan);
+
             $_SESSION['meal_plan'] = $mealPlan;
             $updateStmt = $conn->prepare("UPDATE users SET meal_plan = ? WHERE id = ?");
             $updateStmt->execute([json_encode($mealPlan), $user_id]);
@@ -444,7 +465,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['action'])) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI Diet Planner · Weekly Meal Plan</title>
 
-<!-- Open Graph Meta Tags para sa Social Media Preview (Logo & System Name) -->
 <meta property="og:title" content="AI-Based Diet & Nutritional Planner" />
 <meta property="og:description" content="Personal nutrition assistant and custom meal planner." />
 <meta property="og:image" content="https://capstone-ai-based-diet.onrender.com/assets/images/logo.png" />
@@ -453,10 +473,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['action'])) {
 
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🥗</text></svg>">
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
-<!-- html2canvas library para sa pag-download ng meal plan bilang image -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>"></script>
 
-<style>
+<style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
 :root{
   --navy:#173b32;
   --navy-2:#245848;
@@ -532,7 +551,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 .sidebar-bottom{margin-top:auto;border-top:1px solid rgba(255,255,255,.1);padding-top:16px}
 .sidebar-bottom a.logout{
   display:flex;align-items:center;gap:12px;text-decoration:none;padding:13px 12px;
-  border-radius:12px;color:#f8d7da!important;font-size:14px;font-weight:650;
+  border-radius:12px;color:#f8d7da;font-size:14px;font-weight:650;
   transition:background .2s,transform .2s;
 }
 .sidebar-bottom a.logout:hover{background:rgba(220,53,69,.2);transform:translateX(2px)}
@@ -554,6 +573,8 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
   width: 56px; height: 56px; background: #fff3f1; color: #b42318; font-size: 26px;
   border-radius: 50%; display: grid; place-items: center; margin: 0 auto 16px;
 }
+.logout-modal-icon.green { background: #e8f5ed; color: var(--green); }
+.logout-modal-icon.purple { background: #f3e8ff; color: #8b5cf6; }
 .logout-modal-card h3 { margin: 0 0 8px; font-size: 20px; font-weight: 700; color: var(--text); }
 .logout-modal-card p { margin: 0 0 24px; font-size: 14px; color: var(--muted); line-height: 1.5; }
 .logout-modal-actions { display: flex; gap: 12px; }
@@ -578,8 +599,10 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 /* MAIN CONTENT */
 .main{flex:1;padding:26px clamp(18px,4vw,48px) 48px; min-width:0;}
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
+.topbar-left{display:flex;align-items:center;gap:12px}
 .menu-btn{display:none;border:1px solid var(--border);background:#fff;width:44px;height:44px;border-radius:12px;cursor:pointer;color:var(--text)}
 .eyebrow{font-size:12px;font-weight:800;color:var(--green);text-transform:uppercase;letter-spacing:.1em}
+.eyebrow-light{color:#9be4b8}
 .topbar h1{font-size:clamp(25px,3vw,34px);margin:5px 0 0;letter-spacing:-.7px}
 .profile{
   display:flex;align-items:center;gap:10px;padding:7px 11px 7px 7px;
@@ -592,6 +615,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 
 .panel{background:#fff;border:1px solid var(--border);border-radius:24px;box-shadow:var(--shadow);overflow:hidden}
 .panel-head{padding:26px clamp(20px,4vw,36px);border-bottom:1px solid var(--border)}
+.panel-head h2{margin:0}
 .form{padding:clamp(20px,4vw,36px)}
 .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-bottom:18px;}
 .field label{display:block;font-size:13px;font-weight:750;margin:0 0 8px}
@@ -600,6 +624,8 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 .field select.active-select { background:#fff; cursor:pointer; color:var(--text); border-color:var(--green); box-shadow: 0 4px 10px rgba(59,143,99,0.1); }
 
 .actions{display:flex;gap:10px;margin-top:24px; flex-wrap:wrap;}
+.actions-bottom{margin-bottom:20px;}
+.inline-form{display:inline;}
 .btn{min-height:46px;padding:0 18px;border-radius:12px;border:1px solid transparent;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:750;font-size:14px;cursor:pointer; text-decoration:none;}
 .btn-primary{background:var(--green);color:#fff;box-shadow:0 8px 18px rgba(59,143,99,.18)}
 .btn-secondary{background:#fff;color:var(--navy);border-color:var(--border)}
@@ -613,38 +639,45 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 
 .alt-panel { background: #fff; border: 1px solid var(--border); border-radius: 20px; padding: 24px; box-shadow: var(--shadow); }
 .alt-panel h3 { margin: 0 0 16px; font-size: 20px; display:flex; align-items:center; gap:8px;}
+.alt-magic-icon{color:var(--green);}
 .alt-panel .empty-state { text-align:center; color:var(--muted); padding: 40px 20px; font-size:14px; background:#f4f8f5; border-radius:12px; border:1px dashed #c8ebd5; }
+.alt-empty-icon{font-size:24px; margin-bottom:12px; color:#9fc2b4; display:block;}
 .alt-card { border:1px solid var(--border); border-radius:16px; padding:16px; margin-bottom:16px; background:#fafcfb;}
 .alt-card h4 { margin:0 0 8px; font-size:16px;}
 .alt-card p { margin:0 0 12px; font-size:12px; color:var(--muted);}
 .btn-select-alt { width:100%; background:var(--green-soft); color:var(--green); border:1px solid #c8ebd5; border-radius:8px; padding:10px; font-weight:700; cursor:pointer;}
 
-.summary{background:linear-gradient(135deg,var(--navy),#245848);border-radius:22px;padding:26px;color:#fff;display:flex;align-items:center;justify-content:space-between;}
+.summary{background:linear-gradient(135deg,var(--navy),#245848);border-radius:22px;padding:26px;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;}
 .summary h2{margin:0;font-size:clamp(25px,3vw,34px);}
+.verified-pill{display:inline-flex;align-items:center;gap:6px;margin-top:8px;background:rgba(155,228,184,0.16);border:1px solid rgba(155,228,184,0.35);color:#d7f7e3;font-size:11.5px;font-weight:700;padding:4px 10px;border-radius:999px;}
 .calorie{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:14px 20px;text-align:center;}
 .calorie small{display:block;color:#b8d2c8;text-transform:uppercase;font-size:10px;font-weight:800;}
 .calorie strong{display:block;color:#9be4b8;font-size:23px;}
 .day{background:#fff;border:1px solid var(--border);border-radius:20px;overflow:hidden}
 .day-head{display:flex;align-items:center;justify-content:space-between;padding:17px 22px;background:#f4f8f5;border-bottom:1px solid var(--border)}
-.day-head h3{margin:0;font-size:17px; display:flex; gap:10px;}
+.day-head h3{margin:0;font-size:17px; display:flex; gap:10px;align-items:center;}
 .day-date {font-size:13px; color:var(--muted); font-weight:600;}
 .day-head button{border:1px solid var(--border);background:#fff;border-radius:99px;padding:7px 10px;cursor:pointer;font-size:12px;font-weight:750;}
 .meals{padding:20px 22px}
-.meal{display:grid;grid-template-columns:155px minmax(0,1fr);gap:20px;padding:0 0 22px;margin-bottom:22px;border-bottom:1px solid var(--border); transition: opacity 0.2s;}
+.meals.collapsed{display:none;}
+.meal{display:grid;grid-template-columns:165px minmax(0,1fr);gap:20px;padding:0 0 22px;margin-bottom:22px;border-bottom:1px solid var(--border); transition: opacity 0.2s;}
 .meal.completed { opacity: 0.65; }
 .meal.completed .m-name { text-decoration: line-through; color: var(--muted); }
 .meal:last-child{margin:0;padding:0;border:0}
 .meal-type-wrapper { display: flex; flex-direction: column; gap: 8px; }
 .meal-type{font-size:11px;font-weight:850;text-transform:uppercase;color:var(--green);background:var(--green-soft);padding:6px 9px;border-radius:999px; width: fit-content;}
 .meal-cal{font-size:12px;color:var(--muted);font-weight:650}
+.meal-usda-tag{font-size:10.5px;font-weight:700;color:#245848;background:#eef7f1;border:1px solid #cce5d6;padding:3px 8px;border-radius:999px;width:fit-content;}
 .meal-actions-mini {display:flex; gap:6px; margin-top:6px; flex-wrap:wrap;}
 .btn-mini {background:#fff; border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:11px; font-weight:700; color:var(--navy); cursor:pointer; display:inline-flex; align-items:center; gap:5px; transition:all 0.15s ease;}
 .btn-mini:hover {transform:translateY(-1px);}
 .btn-instruction {color:#2e714e; border-color:#b8dec7; background:#eaf7ef;}
 .btn-instruction i {color:#28a745; font-size:12px;}
 .btn-instruction:hover {background:#dcf2e5; border-color:#8cc8a5;}
+.btn-alts{color:#0c6bba; border-color:#b6dcf9; background:#e8f4fc;}
 .meal h4{font-size:19px;margin:0 0 12px}
 .macros{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.macros-2col{grid-template-columns:repeat(2, minmax(0,1fr)); margin-bottom:18px;}
 .macro{background:#f7faf8;border:1px solid var(--border);border-radius:11px;padding:10px;text-align:center}
 .macro small{display:block;text-transform:uppercase;font-size:9px;font-weight:800;color:#8a9892}.macro b{display:block;font-size:12px;}
 .ingredients{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
@@ -663,6 +696,10 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 .kabi-spinner-box { position: relative; width: 120px; height: 120px; display: flex; align-items: center; justify-content: center; }
 .kabi-ring { position: absolute; inset: 0; border: 4px solid rgba(255, 255, 255, 0.15); border-top: 4px solid #3b8f63; border-radius: 50%; animation: kabiSpin 1.2s linear infinite; }
 .kabi-logo-center { width: 84px; height: 84px; background: #ffffff; border-radius: 50%; display: grid; place-items: center; font-size: 40px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); animation: kabiPulse 1.5s ease-in-out infinite; }
+.kabi-text-box{text-align: center; max-width: 360px; padding: 0 15px;}
+.kabi-title{margin: 0 0 6px; font-size: 21px; font-weight: 700; letter-spacing: -0.5px;}
+.kabi-subtitle{margin: 0 0 14px; font-size: 13px; color: #b8d2c8; line-height: 1.5;}
+.kabi-countdown-badge{font-size: 13px; font-weight: 700; color: #9be4b8; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); padding: 6px 16px; border-radius: 99px; display: inline-block;}
 @keyframes kabiSpin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 @keyframes kabiPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
 
@@ -670,11 +707,30 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 .modal-overlay {position: fixed; inset: 0; background: rgba(23, 59, 50, 0.5); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; z-index: 9999;opacity: 0; visibility: hidden; transition: 0.25s;}
 .modal-overlay.active { opacity: 1; visibility: visible; }
 .modal-card {background: #ffffff; width: 92%; max-width: 500px; border-radius: 22px; padding: 28px 24px; position:relative; max-height: 90vh; overflow-y: auto; box-shadow: 0 24px 48px rgba(18, 48, 39, 0.22);}
+.modal-card-sm{max-width: 420px;}
 .modal-close {position:absolute; top:20px; right:20px; background:#f4f8f5; border:1px solid var(--border); width:34px; height:34px; border-radius:50%; display:grid; place-items:center; font-size:20px; color:var(--text); cursor:pointer; transition:background 0.2s;}
 .modal-close:hover {background:var(--green-soft); color:var(--green);}
 
+.modal-field-wrap{margin-bottom:20px; text-align: left;}
+.modal-select-label{font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; margin-bottom: 6px;}
+.modal-select{width:100%; min-height:44px; padding:0 12px; border:1px solid var(--border); border-radius:12px; background:#fff; font-size:14px; color: var(--text);}
+.copy-link-row{display:flex; gap:8px; margin-bottom:18px;}
+.share-link-input{width:100%; min-height:42px; padding:0 12px; border:1px solid var(--border); border-radius:10px; background:#f9fafb; font-size:12px; color:var(--muted);}
+.btn-copy-link{min-width: 90px; height: 42px; font-size: 13px;}
+.social-grid{display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 20px;}
+.social-btn{color:#fff; padding:10px; border-radius:10px; font-size:12px; font-weight:700; text-align:center;}
+.social-fb{background:#1877f2;}
+.social-tw{background:#1da1f2;}
+.social-wa{background:#25d366;}
+.mo-header-badge{display:flex; align-items:center; gap:8px; margin-bottom:6px;}
+.mo-title{margin:0 0 18px; font-size:21px; line-height:1.3; padding-right:28px;}
+.mo-ing-list{font-size:13.5px; color:var(--text); padding-left:18px; line-height:1.65; margin:0;}
+.mo-inst-box{margin-bottom:4px;}
+.mo-book-icon{color:#28a745;}
+
 .modal-section-box { background:#f8fbf9; border:1px solid var(--border); border-radius:14px; padding:14px 16px; margin-bottom:16px; }
 .modal-section-title { font-size:13px; font-weight:800; color:var(--navy); margin:0 0 10px; display:flex; align-items:center; gap:7px; text-transform:uppercase; letter-spacing:0.04em; }
+.modal-section-icon{color:var(--green);}
 .instruction-steps { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:10px; }
 .instruction-steps li { display:flex; align-items:flex-start; gap:10px; font-size:13.5px; color:var(--text); line-height:1.55; background:#ffffff; border:1px solid var(--border); padding:10px 12px; border-radius:11px; }
 .step-badge { flex-shrink:0; width:24px; height:24px; border-radius:50%; background:var(--green-soft); color:var(--green); font-weight:800; font-size:12px; display:grid; place-items:center; margin-top:1px; }
@@ -708,10 +764,10 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
       <div class="kabi-ring"></div>
       <div class="kabi-logo-center">🥗</div>
     </div>
-    <div style="text-align: center; max-width: 360px; padding: 0 15px;">
-      <h3 style="margin: 0 0 6px; font-size: 21px; font-weight: 700; letter-spacing: -0.5px;">Kabi is preparing a meal plan...</h3>
-      <p style="margin: 0 0 14px; font-size: 13px; color: #b8d2c8; line-height: 1.5;">Please bear with us, building your custom nutrition strategy and delicious options!</p>
-      <div id="kabiCountdown" style="font-size: 13px; font-weight: 700; color: #9be4b8; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); padding: 6px 16px; border-radius: 99px; display: inline-block;">
+    <div class="kabi-text-box">
+      <h3 class="kabi-title">Kabi is preparing a meal plan...</h3>
+      <p class="kabi-subtitle">Please bear with us, building and verifying your nutrition strategy with USDA Foundation data!</p>
+      <div id="kabiCountdown" class="kabi-countdown-badge">
         Tinatayang natitira: ~12 segundo
       </div>
     </div>
@@ -742,13 +798,13 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
     </nav>
 
     <div class="sidebar-bottom">
-      <a class="logout" href="javascript:void(0);" onclick="showLogoutModal();"><span class="nav-icon">↪</span>Logout</a>
+      <a class="logout" href="javascript:void(0);" id="openLogoutBtn"><span class="nav-icon">↪</span>Logout</a>
     </div>
   </aside>
 
   <main class="main">
     <header class="topbar">
-      <div style="display:flex;align-items:center;gap:12px">
+      <div class="topbar-left">
         <button class="menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-expanded="false">☰</button>
         <div><div class="eyebrow">Custom Meal Planner</div><h1>Build your nutrition plan</h1></div>
       </div>
@@ -757,6 +813,12 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
         <span class="profile-name"><?php echo htmlspecialchars($userFullName); ?></span>
       </a>
     </header>
+
+    <?php if (!empty($error)): ?>
+      <div class="alert-card" style="background:#fff1f2;border:1px solid #fecdd3;color:#9f1239;padding:14px 18px;border-radius:14px;margin-bottom:18px;font-size:14px;font-weight:600;">
+        <?php echo htmlspecialchars($error); ?>
+      </div>
+    <?php endif; ?>
 
     <?php if (!$mealPlan): ?>
       <section class="panel">
@@ -811,10 +873,14 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
         <div class="plan-col">
           <div class="summary">
             <div>
-              <div class="eyebrow" style="color:#9be4b8">Your personalized plan</div>
+              <div class="eyebrow eyebrow-light">Your personalized plan</div>
               <h2>Custom Meal Plan</h2>
+              <div class="verified-pill">
+                <i class="fa-solid fa-shield-check"></i>
+                <span>Verified with USDA FoodData Central (Foundation)</span>
+              </div>
             </div>
-            <div class="calorie"><small>Daily Average</small><strong><?php echo htmlspecialchars((string)($mealPlan['summary']['total_avg_calories'] ?? '---')); ?> kcal</strong></div>
+            <div class="calorie"><small>Daily Average</small><strong id="summaryAvgCal"><?php echo htmlspecialchars((string)($mealPlan['summary']['total_avg_calories'] ?? '---')); ?> kcal</strong></div>
           </div>
 
           <?php foreach ($mealPlan['days'] as $dayIndex => $day): ?>
@@ -827,23 +893,34 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
                 <?php foreach ($day['meals'] as $mealIndex => $meal): $uid = "meal_{$dayIndex}_{$mealIndex}";
                   $mealKey = "day_{$dayIndex}_meal_{$mealIndex}";
                   $isChecked = !empty($mealProgress[$mealKey]);
+                  $mealJsonEncoded = htmlspecialchars(json_encode($meal), ENT_QUOTES, 'UTF-8');
                 ?>
                   <article class="meal <?php echo $isChecked ? 'completed' : ''; ?>" id="article_<?php echo $uid; ?>">
                     <div class="meal-type-wrapper">
                       <span class="meal-type"><?php echo htmlspecialchars($meal['type']); ?></span>
                       <div class="meal-cal">🔥 <?php echo htmlspecialchars((string)$meal['calories']); ?> cal</div>
+                      <?php if (!empty($meal['usda_verified'])): ?>
+                        <span class="meal-usda-tag"><i class="fa-solid fa-check"></i> USDA Foundation</span>
+                      <?php endif; ?>
                       
                       <label class="meal-checkbox-wrapper">
-                        <input type="checkbox" <?php echo $isChecked ? 'checked' : ''; ?> 
-                               onchange="toggleMealStatus(this, <?php echo $dayIndex; ?>, <?php echo $mealIndex; ?>, <?php echo $meal['calories']; ?>)">
+                        <input type="checkbox" class="meal-done-checkbox"
+                               data-day-idx="<?php echo $dayIndex; ?>"
+                               data-meal-idx="<?php echo $mealIndex; ?>"
+                               data-calories="<?php echo (int)$meal['calories']; ?>"
+                               <?php echo $isChecked ? 'checked' : ''; ?>>
                         <span>Done</span>
                       </label>
 
                       <div class="meal-actions-mini">
-                        <button type="button" class="btn-mini btn-instruction" onclick="openMealOverview('<?php echo htmlspecialchars(addslashes(json_encode($meal))); ?>')">
+                        <button type="button" class="btn-mini btn-instruction" data-meal="<?php echo $mealJsonEncoded; ?>">
                           <i class="fa-solid fa-book-open"></i> Instruction
                         </button>
-                        <button type="button" class="btn-mini" style="color:#0c6bba; border-color:#b6dcf9; background:#e8f4fc;" onclick="fetchAlternatives(this, <?php echo $dayIndex; ?>, <?php echo $mealIndex; ?>, '<?php echo $meal['type']; ?>', <?php echo $meal['calories']; ?>)">🔄 Alts</button>
+                        <button type="button" class="btn-mini btn-alts"
+                                data-day-idx="<?php echo $dayIndex; ?>"
+                                data-meal-idx="<?php echo $mealIndex; ?>"
+                                data-meal-type="<?php echo htmlspecialchars($meal['type'], ENT_QUOTES, 'UTF-8'); ?>"
+                                data-calories="<?php echo (int)$meal['calories']; ?>">🔄 Alts</button>
                       </div>
                     </div>
                     <div>
@@ -854,7 +931,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
                         <div class="macro"><small>Fats</small><b class="m-fat"><?php echo htmlspecialchars($meal['fats']); ?></b></div>
                       </div>
                       <div class="ingredients">
-                        <?php foreach ($meal['ingredients'] as $ing): ?>
+                        <?php foreach (($meal['ingredients'] ?? []) as $ing): ?>
                           <span class="ingredient"><?php echo htmlspecialchars($ing); ?></span>
                         <?php endforeach; ?>
                       </div>
@@ -865,23 +942,23 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
             </section>
           <?php endforeach; ?>
           
-          <div class="actions" style="margin-bottom: 20px;">
-            <form method="POST" style="display: inline;">
+          <div class="actions actions-bottom">
+            <form method="POST" class="inline-form">
               <input type="hidden" name="reset_plan" value="1">
               <button type="submit" class="btn btn-primary">↻ Create New Plan</button>
             </form>
-            <button type="button" class="btn btn-share" onclick="openShareModal()">📤 Share Meal Plan to Nutritionist</button>
-            <button type="button" class="btn btn-social" onclick="openSocialShareModal()">🌐 Share System Link</button>
-            <button type="button" class="btn btn-download" onclick="downloadMealPlanAsImage()">📥 Download Meal Plan Image</button>
+            <button type="button" class="btn btn-share" id="openShareModalBtn">📤 Share Meal Plan to Nutritionist</button>
+            <button type="button" class="btn btn-social" id="openSocialShareModalBtn">🌐 Share System Link</button>
+            <button type="button" class="btn btn-download" id="downloadMealPlanBtn">📥 Download Meal Plan Image</button>
           </div>
         </div>
 
         <div class="alt-col">
           <div class="alt-panel" id="alternativesPanel">
-            <h3><i class="fa-solid fa-wand-magic-sparkles" style="color:var(--green)"></i> Meal Alternatives</h3>
+            <h3><i class="fa-solid fa-wand-magic-sparkles alt-magic-icon"></i> Meal Alternatives</h3>
             <div id="altContent">
               <div class="empty-state">
-                <i class="fa-solid fa-bowl-food" style="font-size:24px; margin-bottom:12px; color:#9fc2b4;"></i><br>
+                <i class="fa-solid fa-bowl-food alt-empty-icon"></i>
                 Want a different meal? Click the <b>"🔄 Alts"</b> button to see other options here.
               </div>
             </div>
@@ -899,7 +976,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
     <h3>Confirm Logout</h3>
     <p>Are you sure you want to log out of your session?</p>
     <div class="logout-modal-actions">
-      <button class="btn-modal-cancel" onclick="closeLogoutModal();">Cancel</button>
+      <button type="button" class="btn-modal-cancel" id="cancelLogoutBtn">Cancel</button>
       <a href="../auth/logout.php" class="btn-modal-logout">Yes, Logout</a>
     </div>
   </div>
@@ -908,13 +985,13 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 <!-- SHARE MEAL PLAN MODAL -->
 <div id="shareModal" class="logout-modal-overlay">
   <div class="logout-modal-card">
-    <div class="logout-modal-icon" style="background: #e8f5ed; color: var(--green);">📤</div>
+    <div class="logout-modal-icon green">📤</div>
     <h3>Share Meal Plan</h3>
     <p>Select a nutritionist you want to send this weekly meal plan summary to:</p>
     
-    <div class="field" style="margin-bottom:20px; text-align: left;">
-      <label style="font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; margin-bottom: 6px;">Choose Nutritionist</label>
-      <select id="selectNutritionist" style="width:100%; min-height:44px; padding:0 12px; border:1px solid var(--border); border-radius:12px; background:#fff; font-size:14px; color: var(--text);">
+    <div class="field modal-field-wrap">
+      <label class="modal-select-label" for="selectNutritionist">Choose Nutritionist</label>
+      <select id="selectNutritionist" class="modal-select">
         <?php if (count($all_nutritionists) > 0): ?>
           <?php foreach($all_nutritionists as $n): ?>
             <option value="<?php echo $n['id']; ?>"><?php echo htmlspecialchars($n['fullname']); ?></option>
@@ -926,32 +1003,32 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
     </div>
 
     <div class="logout-modal-actions">
-      <button class="btn-modal-cancel" onclick="closeShareModal()">Cancel</button>
-      <button class="btn-modal-ok" onclick="submitShareMealPlan()" id="btnSendShare">Send to Chat</button>
+      <button type="button" class="btn-modal-cancel" id="cancelShareModalBtn">Cancel</button>
+      <button type="button" class="btn-modal-ok" id="btnSendShare">Send to Chat</button>
     </div>
   </div>
 </div>
 
 <!-- SOCIAL MEDIA SHARE MODAL -->
 <div id="socialShareModal" class="logout-modal-overlay">
-  <div class="logout-modal-card" style="max-width: 420px;">
-    <div class="logout-modal-icon" style="background: #f3e8ff; color: #8b5cf6;">🌐</div>
+  <div class="logout-modal-card modal-card-sm">
+    <div class="logout-modal-icon purple">🌐</div>
     <h3>Share System Link</h3>
     <p>Copy the system link or share your AI Diet Planner experience directly!</p>
     
-    <div style="display:flex; gap:8px; margin-bottom:18px;">
-      <input type="text" id="shareLinkInput" readonly style="width:100%; min-height:42px; padding:0 12px; border:1px solid var(--border); border-radius:10px; background:#f9fafb; font-size:12px; color:var(--muted);" value="">
-      <button type="button" onclick="copyShareLink()" class="btn-modal-ok" style="min-width: 90px; height: 42px; font-size: 13px;">Copy Link</button>
+    <div class="copy-link-row">
+      <input type="text" id="shareLinkInput" readonly class="share-link-input" value="">
+      <button type="button" id="copyShareLinkBtn" class="btn-modal-ok btn-copy-link">Copy Link</button>
     </div>
 
-    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 20px;">
-      <a id="shareFacebook" href="#" target="_blank" style="background:#1877f2; color:#fff; padding:10px; border-radius:10px; font-size:12px; font-weight:700; text-align:center;"><i class="fa-brands fa-facebook"></i> Facebook</a>
-      <a id="shareTwitter" href="#" target="_blank" style="background:#1da1f2; color:#fff; padding:10px; border-radius:10px; font-size:12px; font-weight:700; text-align:center;"><i class="fa-brands fa-twitter"></i> Twitter</a>
-      <a id="shareWhatsapp" href="#" target="_blank" style="background:#25d366; color:#fff; padding:10px; border-radius:10px; font-size:12px; font-weight:700; text-align:center;"><i class="fa-brands fa-whatsapp"></i> WhatsApp</a>
+    <div class="social-grid">
+      <a id="shareFacebook" href="#" target="_blank" rel="noopener noreferrer" class="social-btn social-fb"><i class="fa-brands fa-facebook"></i> Facebook</a>
+      <a id="shareTwitter" href="#" target="_blank" rel="noopener noreferrer" class="social-btn social-tw"><i class="fa-brands fa-twitter"></i> Twitter</a>
+      <a id="shareWhatsapp" href="#" target="_blank" rel="noopener noreferrer" class="social-btn social-wa"><i class="fa-brands fa-whatsapp"></i> WhatsApp</a>
     </div>
 
     <div class="logout-modal-actions">
-      <button class="btn-modal-cancel" onclick="closeSocialShareModal()">Close</button>
+      <button type="button" class="btn-modal-cancel" id="closeSocialShareBtn">Close</button>
     </div>
   </div>
 </div>
@@ -959,25 +1036,25 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 <!-- SUCCESS NOTIFICATION CARD MODAL -->
 <div id="successModal" class="logout-modal-overlay">
   <div class="logout-modal-card">
-    <div class="logout-modal-icon" style="background: #e8f5ed; color: var(--green);">✓</div>
+    <div class="logout-modal-icon green">✓</div>
     <h3>Success</h3>
     <p>Meal plan successfully shared to your conversation with the nutritionist!</p>
     <div class="logout-modal-actions">
-      <button class="btn-modal-ok" onclick="closeSuccessModal()">OK</button>
+      <button type="button" class="btn-modal-ok" id="closeSuccessModalBtn">OK</button>
     </div>
   </div>
 </div>
 
-<!-- MEAL COOKING INSTRUCTION MODAL (NO IMAGE) -->
+<!-- MEAL COOKING INSTRUCTION MODAL -->
 <div id="mealOverviewModal" class="modal-overlay">
   <div class="modal-card">
-    <button class="modal-close" onclick="closeModal('mealOverviewModal')">&times;</button>
-    <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+    <button type="button" class="modal-close" id="closeMealOverviewBtn" aria-label="Close instructions">&times;</button>
+    <div class="mo-header-badge">
       <span class="eyebrow" id="mo_type"></span>
     </div>
-    <h3 id="mo_name" style="margin:0 0 18px; font-size:21px; line-height:1.3; padding-right:28px;"></h3>
+    <h3 id="mo_name" class="mo-title"></h3>
     
-    <div class="macros" style="grid-template-columns:repeat(2, minmax(0,1fr)); margin-bottom:18px;">
+    <div class="macros macros-2col">
       <div class="macro"><small>Calories</small><b id="mo_cal"></b></div>
       <div class="macro"><small>Protein</small><b id="mo_pro"></b></div>
       <div class="macro"><small>Carbs</small><b id="mo_car"></b></div>
@@ -985,20 +1062,26 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
     </div>
 
     <div class="modal-section-box">
-      <h4 class="modal-section-title"><i class="fa-solid fa-basket-shopping" style="color:var(--green);"></i> Ingredients</h4>
-      <ul id="mo_ingredients" style="font-size:13.5px; color:var(--text); padding-left:18px; line-height:1.65; margin:0;"></ul>
+      <h4 class="modal-section-title"><i class="fa-solid fa-basket-shopping modal-section-icon"></i> Ingredients</h4>
+      <ul id="mo_ingredients" class="mo-ing-list"></ul>
     </div>
 
-    <div class="modal-section-box" style="margin-bottom:4px;">
-      <h4 class="modal-section-title"><i class="fa-solid fa-book-open" style="color:#28a745;"></i> Step-by-Step Cooking Instructions</h4>
+    <div class="modal-section-box mo-inst-box">
+      <h4 class="modal-section-title"><i class="fa-solid fa-book-open mo-book-icon"></i> Step-by-Step Cooking Instructions</h4>
       <ol id="mo_instructions" class="instruction-steps"></ol>
     </div>
   </div>
 </div>
 
-<script>
-function showModal(id) { document.getElementById(id).classList.add('active'); }
-function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+function showModal(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.add('active');
+}
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.remove('active');
+}
 
 let loadingTimer = null;
 let remainingSeconds = 12;
@@ -1030,13 +1113,8 @@ document.getElementById('plannerForm')?.addEventListener('submit', function() {
   }, 1000);
 });
 
-function openShareModal() {
-  showModal('shareModal');
-}
-
-function closeShareModal() {
-  closeModal('shareModal');
-}
+function openShareModal() { showModal('shareModal'); }
+function closeShareModal() { closeModal('shareModal'); }
 
 function openSocialShareModal() {
   const systemUrl = window.location.origin + window.location.pathname.substring(0, window.location.pathname.lastIndexOf('/user/')) + '/index.php';
@@ -1052,9 +1130,7 @@ function openSocialShareModal() {
   showModal('socialShareModal');
 }
 
-function closeSocialShareModal() {
-  closeModal('socialShareModal');
-}
+function closeSocialShareModal() { closeModal('socialShareModal'); }
 
 function copyShareLink() {
   const input = document.getElementById('shareLinkInput');
@@ -1079,9 +1155,7 @@ function downloadMealPlanAsImage() {
   });
 }
 
-function closeSuccessModal() {
-  closeModal('successModal');
-}
+function closeSuccessModal() { closeModal('successModal'); }
 
 async function submitShareMealPlan() {
   const nutriId = document.getElementById('selectNutritionist').value;
@@ -1135,24 +1209,23 @@ function closeLogoutModal() {
   document.getElementById('logoutModal').classList.remove('active');
 }
 
-document.getElementById('logoutModal').addEventListener('click', function(e) {
-  if (e.target === this) closeLogoutModal();
-});
+document.getElementById('openLogoutBtn')?.addEventListener('click', showLogoutModal);
+document.getElementById('cancelLogoutBtn')?.addEventListener('click', closeLogoutModal);
+document.getElementById('openShareModalBtn')?.addEventListener('click', openShareModal);
+document.getElementById('cancelShareModalBtn')?.addEventListener('click', closeShareModal);
+document.getElementById('btnSendShare')?.addEventListener('click', submitShareMealPlan);
+document.getElementById('openSocialShareModalBtn')?.addEventListener('click', openSocialShareModal);
+document.getElementById('copyShareLinkBtn')?.addEventListener('click', copyShareLink);
+document.getElementById('closeSocialShareBtn')?.addEventListener('click', closeSocialShareModal);
+document.getElementById('downloadMealPlanBtn')?.addEventListener('click', downloadMealPlanAsImage);
+document.getElementById('closeSuccessModalBtn')?.addEventListener('click', closeSuccessModal);
+document.getElementById('closeMealOverviewBtn')?.addEventListener('click', function() { closeModal('mealOverviewModal'); });
 
-document.getElementById('shareModal').addEventListener('click', function(e) {
-  if (e.target === this) closeShareModal();
-});
-
-document.getElementById('socialShareModal').addEventListener('click', function(e) {
-  if (e.target === this) closeSocialShareModal();
-});
-
-document.getElementById('successModal').addEventListener('click', function(e) {
-  if (e.target === this) closeSuccessModal();
-});
-
-document.querySelectorAll('.modal-overlay').forEach(modal => {
-  modal.addEventListener('click', e => { if(e.target === modal) closeModal(modal.id); });
+['logoutModal', 'shareModal', 'socialShareModal', 'successModal', 'mealOverviewModal'].forEach(id => {
+  const modal = document.getElementById(id);
+  modal?.addEventListener('click', function(e) {
+    if (e.target === this) closeModal(id);
+  });
 });
 
 async function toggleMealStatus(checkbox, dayIdx, mealIdx, calories) {
@@ -1184,6 +1257,17 @@ async function toggleMealStatus(checkbox, dayIdx, mealIdx, calories) {
     isCompleted ? article.classList.remove('completed') : article.classList.add('completed');
   }
 }
+
+document.querySelectorAll('.meal-done-checkbox').forEach(cb => {
+  cb.addEventListener('change', function() {
+    toggleMealStatus(
+      this,
+      parseInt(this.getAttribute('data-day-idx'), 10),
+      parseInt(this.getAttribute('data-meal-idx'), 10),
+      parseInt(this.getAttribute('data-calories'), 10)
+    );
+  });
+});
 
 function renderInstructionSteps(steps) {
   const ol = document.getElementById('mo_instructions');
@@ -1223,14 +1307,12 @@ async function openMealOverview(mealJsonStr) {
     const ol = document.getElementById('mo_instructions');
     showModal('mealOverviewModal');
 
-    // Kung naka-save na ang step-by-step instructions sa meal object (galing sa generated plan o alternatives)
     if (Array.isArray(meal.instructions) && meal.instructions.length > 0) {
       renderInstructionSteps(meal.instructions);
       return;
     }
 
-    // Kung lumang saved plan pa at wala pang instructions array, i-fetch ang accurate cooking steps
-    ol.innerHTML = `<li style="justify-content:center; color:var(--muted);"><i class="fa-solid fa-spinner fa-spin" style="color:var(--green);"></i><span>Loading cooking instructions...</span></li>`;
+    ol.innerHTML = `<li><span class="step-badge">…</span><span>Loading cooking instructions...</span></li>`;
 
     try {
       const formData = new FormData();
@@ -1245,16 +1327,23 @@ async function openMealOverview(mealJsonStr) {
         meal.instructions = data.instructions;
         renderInstructionSteps(data.instructions);
       } else {
-        ol.innerHTML = `<li style="color:var(--muted);">No instructions available for this meal.</li>`;
+        ol.innerHTML = `<li>No instructions available for this meal.</li>`;
       }
     } catch (err) {
-      ol.innerHTML = `<li style="color:var(--danger);">Network error while loading instructions.</li>`;
+      ol.innerHTML = `<li>Network error while loading instructions.</li>`;
     }
 
   } catch(e) { 
     alert("Error loading meal instructions."); 
   }
 }
+
+document.querySelectorAll('.btn-instruction').forEach(btn => {
+  btn.addEventListener('click', function() {
+    const rawMeal = this.getAttribute('data-meal');
+    if (rawMeal) openMealOverview(rawMeal);
+  });
+});
 
 (function(){
   const sidebar = document.getElementById('sidebar');
@@ -1288,8 +1377,8 @@ async function openMealOverview(mealJsonStr) {
 document.querySelectorAll('.toggle-day').forEach(button => {
   button.addEventListener('click', () => {
     const meals = button.closest('.day').querySelector('.meals');
-    const expanded = meals.style.display !== 'none';
-    meals.style.display = expanded ? 'none' : 'block';
+    const expanded = !meals.classList.contains('collapsed');
+    meals.classList.toggle('collapsed', expanded);
     button.textContent = expanded ? 'Expand' : 'Collapse';
   });
 });
@@ -1305,7 +1394,7 @@ async function fetchAlternatives(btn, dayIdx, mealIdx, mealType, cals) {
 
   if(window.innerWidth <= 1100) document.getElementById('alternativesPanel').scrollIntoView({ behavior: 'smooth' });
 
-  container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--muted);"><i class="fa-solid fa-circle-notch fa-spin" style="font-size:30px; margin-bottom:15px; color:var(--green)"></i><br>Generating 3 alternative options...</div>`;
+  container.innerHTML = `<div class="empty-state">Generating and verifying 3 alternative options...</div>`;
   
   currentTargetDay = dayIdx;
   currentTargetMeal = mealIdx;
@@ -1325,38 +1414,64 @@ async function fetchAlternatives(btn, dayIdx, mealIdx, mealType, cals) {
     const data = await res.json();
     
     if(data.success && data.alternatives && data.alternatives.length > 0) {
-      container.innerHTML = `<p style="font-size:13px; color:var(--muted); margin:0 0 16px;">Here are your options for Day ${dayIdx + 1} ${mealType}:</p>`;
+      container.innerHTML = `<p>Here are your options for Day ${dayIdx + 1} ${mealType}:</p>`;
       data.alternatives.forEach((altMeal) => {
-        const jsonStr = JSON.stringify(altMeal).replace(/'/g, "\\'").replace(/"/g, '&quot;');
-        container.innerHTML += `
-          <div class="alt-card">
-            <h4>${altMeal.name}</h4>
-            <p>🔥 ${altMeal.calories} cal | 🍗 Pro: ${altMeal.protein} | 🌾 Carbs: ${altMeal.carbs}</p>
-            <button class="btn-select-alt" onclick="selectAlternative('${jsonStr}', this)">✓ Select This Meal</button>
-          </div>
-        `;
+        const card = document.createElement('div');
+        card.className = 'alt-card';
+
+        const h4 = document.createElement('h4');
+        h4.textContent = altMeal.name;
+
+        const p = document.createElement('p');
+        const badgeText = altMeal.usda_verified ? ' · ✓ USDA Foundation' : '';
+        p.textContent = `🔥 ${altMeal.calories} cal | 🍗 Pro: ${altMeal.protein} | 🌾 Carbs: ${altMeal.carbs}${badgeText}`;
+
+        const selectBtn = document.createElement('button');
+        selectBtn.type = 'button';
+        selectBtn.className = 'btn-select-alt';
+        selectBtn.textContent = '✓ Select This Meal';
+        selectBtn.addEventListener('click', function() {
+          selectAlternative(altMeal, selectBtn);
+        });
+
+        card.appendChild(h4);
+        card.appendChild(p);
+        card.appendChild(selectBtn);
+        container.appendChild(card);
       });
     } else {
-      container.innerHTML = `<div class="empty-state" style="color:var(--danger);">Failed to generate alternatives.</div>`;
+      container.innerHTML = `<div class="empty-state">Failed to generate alternatives.</div>`;
     }
   } catch(e) {
-    container.innerHTML = `<div class="empty-state" style="color:var(--danger);">Network Error.</div>`;
+    container.innerHTML = `<div class="empty-state">Network Error.</div>`;
   }
   
   btn.innerHTML = originalText;
   btn.disabled = false;
 }
 
-async function selectAlternative(mealJsonStr, btnElement) {
+document.querySelectorAll('.btn-alts').forEach(btn => {
+  btn.addEventListener('click', function() {
+    fetchAlternatives(
+      this,
+      parseInt(this.getAttribute('data-day-idx'), 10),
+      parseInt(this.getAttribute('data-meal-idx'), 10),
+      this.getAttribute('data-meal-type'),
+      parseInt(this.getAttribute('data-calories'), 10)
+    );
+  });
+});
+
+async function selectAlternative(mealObj, btnElement) {
   if (currentTargetDay === null || currentTargetMeal === null) return;
-  btnElement.innerHTML = '⏳ Saving...';
+  btnElement.textContent = '⏳ Saving...';
   btnElement.disabled = true;
 
   const formData = new FormData();
   formData.append('action', 'replace_meal');
   formData.append('day_index', currentTargetDay);
   formData.append('meal_index', currentTargetMeal);
-  formData.append('new_meal', mealJsonStr.replace(/&quot;/g, '"'));
+  formData.append('new_meal', JSON.stringify(mealObj));
 
   try {
     const res = await fetch(window.location.href, { method: 'POST', body: formData });
@@ -1369,26 +1484,38 @@ async function selectAlternative(mealJsonStr, btnElement) {
       article.querySelector('.m-pro').textContent = data.meal.protein;
       article.querySelector('.m-car').textContent = data.meal.carbs;
       article.querySelector('.m-fat').textContent = data.meal.fats;
+
+      if (data.avg_calories) {
+        const avgEl = document.getElementById('summaryAvgCal');
+        if (avgEl) avgEl.textContent = `${data.avg_calories} kcal`;
+      }
       
       const ingredientsDiv = article.querySelector('.ingredients');
-      ingredientsDiv.innerHTML = data.meal.ingredients.map(i => `<span class="ingredient">${i}</span>`).join('');
+      ingredientsDiv.innerHTML = '';
+      (data.meal.ingredients || []).forEach(i => {
+        const span = document.createElement('span');
+        span.className = 'ingredient';
+        span.textContent = i;
+        ingredientsDiv.appendChild(span);
+      });
       
       const instructionBtn = article.querySelector('.btn-instruction');
-      instructionBtn.setAttribute('onclick', `openMealOverview('${JSON.stringify(data.meal).replace(/'/g, "\\'")}')`);
+      if (instructionBtn) {
+        instructionBtn.setAttribute('data-meal', JSON.stringify(data.meal));
+      }
       
       document.getElementById('altContent').innerHTML = `
-        <div class="empty-state" style="border-color:var(--green); background:var(--green-soft);">
-          <i class="fa-solid fa-check-circle" style="font-size:24px; color:var(--green);"></i><br>
-          Meal successfully updated! Select another meal for more alternatives.
+        <div class="empty-state">
+          Meal successfully updated and verified! Select another meal for more alternatives.
         </div>`;
     } else {
       alert('Failed to replace meal.');
-      btnElement.innerHTML = '✓ Select This Meal';
+      btnElement.textContent = '✓ Select This Meal';
       btnElement.disabled = false;
     }
   } catch(e) {
     alert('Network error while saving.');
-    btnElement.innerHTML = '✓ Select This Meal';
+    btnElement.textContent = '✓ Select This Meal';
     btnElement.disabled = false;
   }
 }

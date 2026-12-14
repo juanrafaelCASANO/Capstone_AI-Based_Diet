@@ -4,6 +4,12 @@ if (function_exists('header_remove')) {
     header_remove('X-Powered-By');
 }
 
+// Per-request CSP nonce para sa inline <script> at <style> tags
+$csp_nonce = base64_encode(random_bytes(16));
+if (!defined('CSP_NONCE')) {
+    define('CSP_NONCE', $csp_nonce);
+}
+
 // Security headers para mabawasan ang passive alerts sa ZAP nang hindi sinisira ang app
 if (!headers_sent()) {
     header("X-Frame-Options: SAMEORIGIN");
@@ -20,11 +26,11 @@ if (!headers_sent()) {
     header(
         "Content-Security-Policy: " .
         "default-src 'self'; " .
-        "script-src 'self' 'unsafe-inline' https://code.jquery.com https://unpkg.com https://cdnjs.cloudflare.com; " .
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://unpkg.com; " .
+        "script-src 'self' 'nonce-{$csp_nonce}' https://code.jquery.com https://unpkg.com https://cdnjs.cloudflare.com; " .
+        "style-src 'self' 'nonce-{$csp_nonce}' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://unpkg.com; " .
         "font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; " .
         "img-src 'self' data: blob: https://*.supabase.co https://*.maptiler.com https://*.tile.openstreetmap.org; " .
-        "connect-src 'self' https://*.supabase.co https://api.maptiler.com https://cdnjs.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; " .
+        "connect-src 'self' https://*.supabase.co https://api.maptiler.com https://api.nal.usda.gov https://nominatim.openstreetmap.org https://cdnjs.cloudflare.com https://fonts.googleapis.com https://fonts.gstatic.com; " .
         "frame-ancestors 'self'; " .
         "base-uri 'self'; " .
         "form-action 'self'; " .
@@ -71,4 +77,8 @@ define('FIREBASE_APP_ID', '1:285856196933:web:4cce0bcbd56aa4c8bf762c');
 // TEXTBEE SMS API CONFIGURATION
 // ============================================================
 define('TEXTBEE_API_KEY', getenv('TEXTBEE_API_KEY') ?: 'txb_RzvRMjAwraDf2Eu2x1briQl88qgiNmQQ');
-?>
+
+// ============================================================
+// USDA FOODDATA CENTRAL API CONFIGURATION
+// ============================================================
+define('USDA_FDC_API_KEY', getenv('USDA_FDC_API_KEY') ?: '9bbFnLtgC6KwDFQw8FrqjwMbzJQdJczLgwdwbCbw');
