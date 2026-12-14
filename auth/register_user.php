@@ -5,6 +5,65 @@ require_once '../config.php'; // Database connection
 
 $nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
 
+function computeRecommendedGoal(int $age, float $heightCm, float $weightKg): array {
+    if ($heightCm <= 0 || $weightKg <= 0) {
+        return [
+            'goal' => '',
+            'label' => '',
+            'bmi' => null,
+            'category' => '',
+            'reason' => ''
+        ];
+    }
+
+    $heightM = $heightCm / 100.0;
+    $bmi = round($weightKg / ($heightM * $heightM), 1);
+
+    if ($bmi < 18.5) {
+        $category = 'Underweight';
+    } elseif ($bmi < 25.0) {
+        $category = 'Normal';
+    } elseif ($bmi < 30.0) {
+        $category = 'Overweight';
+    } else {
+        $category = 'Obese';
+    }
+
+    // Age-aware threshold: older adults (60+) have a slightly higher healthy BMI buffer (up to 26.9)
+    $upperNormalThreshold = ($age >= 60) ? 27.0 : 25.0;
+
+    if ($bmi < 18.5) {
+        $goal = 'gain';
+        $label = 'Gain Muscle';
+        $reason = "BMI {$bmi} ({$category}) — recommended to build healthy weight and muscle mass.";
+    } elseif ($bmi >= $upperNormalThreshold) {
+        $goal = 'lose';
+        $label = 'Lose Weight';
+        $reason = "BMI {$bmi} ({$category})" . ($age > 0 ? ", Age {$age}" : "") . " — recommended for safe, steady weight loss.";
+    } else {
+        $goal = 'maintain';
+        $label = 'Maintain Weight';
+        $reason = "BMI {$bmi} ({$category})" . ($age > 0 ? ", Age {$age}" : "") . " — within healthy range; recommended to maintain current weight.";
+    }
+
+    return [
+        'goal' => $goal,
+        'label' => $label,
+        'bmi' => $bmi,
+        'category' => $category,
+        'reason' => $reason
+    ];
+}
+
+function getUsersTableColumns($conn): array {
+    try {
+        $stmt = $conn->query("SELECT column_name FROM information_schema.columns WHERE table_schema = CURRENT_SCHEMA() AND table_name = 'users'");
+        return $stmt->fetchAll(PDO::FETCH_COLUMN);
+    } catch (Exception $e) {
+        return [];
+    }
+}
+
 $errors = [];
 $success = "";
 
@@ -19,6 +78,7 @@ $gender = "";
 $height = "";
 $weight = "";
 $goal = "";
+$goal_is_manual = "0";
 $activity = "";
 $diet_type = "";
 $allergies = "";
@@ -41,10 +101,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $gender = $_POST['gender'] ?? '';
     $height = floatval($_POST['height'] ?? 0);
     $weight = floatval($_POST['weight'] ?? 0);
-    $goal = $_POST['goal'] ?? '';
+    $goal_is_manual = ($_POST['goal_is_manual'] ?? '0') === '1' ? '1' : '0';
+    $submittedGoal = trim($_POST['goal'] ?? '');
     $activity = $_POST['activity'] ?? '';
     $diet_type = trim($_POST['diet_type'] ?? '');
     $allergies = trim($_POST['allergies'] ?? '');
+
+    $recommended = computeRecommendedGoal($age, $height, $weight);
+
+    // Auto-set goal if not manually overridden or if left empty
+    if ($goal_is_manual === '1' && in_array($submittedGoal, ['lose', 'maintain', 'gain'], true)) {
+        $goal = $submittedGoal;
+    } elseif (!empty($recommended['goal'])) {
+        $goal = $recommended['goal'];
+    } else {
+        $goal = $submittedGoal;
+    }
 
     if (empty($firstname)) $errors[] = "First name is required.";
     if (empty($lastname)) $errors[] = "Last name is required.";
@@ -80,8 +152,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($age <= 0) $errors[] = "Valid age is required.";
+    if (empty($gender)) $errors[] = "Gender is required.";
     if ($height <= 0) $errors[] = "Valid height is required.";
     if ($weight <= 0) $errors[] = "Valid weight is required.";
+    if (empty($goal)) $errors[] = "Primary fitness goal is required.";
+    if (empty($activity)) $errors[] = "Daily activity level is required.";
 
     if (empty($errors)) {
         $stmt = $conn->prepare("SELECT id FROM users WHERE email = ? LIMIT 1");
@@ -97,18 +172,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $role = 'user';
         $fullname = trim($firstname . ' ' . (!empty($middlename) ? $middlename . ' ' : '') . $lastname);
 
-        $stmt = $conn->prepare("
-            INSERT INTO users
-            (fullname, email, phone, password, role, age, gender, height, weight, goal, activity, diet_type, allergies, address, latitude, longitude)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ");
+        $insertCols = [
+            'fullname', 'email', 'phone', 'password', 'role', 'age', 'gender',
+            'height', 'weight', 'goal', 'activity', 'diet_type', 'allergies',
+            'address', 'latitude', 'longitude'
+        ];
+        $insertVals = [
+            $fullname, $email, $phone, $hashed_password, $role, $age, $gender,
+            $height, $weight, $goal, $activity, $diet_type, $allergies,
+            $address, $latitude, $longitude
+        ];
+
+        $userTableCols = getUsersTableColumns($conn);
+        if (in_array('bmi', $userTableCols, true) && $recommended['bmi'] !== null) {
+            $insertCols[] = 'bmi';
+            $insertVals[] = $recommended['bmi'];
+        }
+        if (in_array('bmi_category', $userTableCols, true) && $recommended['category'] !== '') {
+            $insertCols[] = 'bmi_category';
+            $insertVals[] = $recommended['category'];
+        }
+
+        $placeholders = implode(', ', array_fill(0, count($insertCols), '?'));
+        $sql = "INSERT INTO users (" . implode(', ', $insertCols) . ") VALUES ({$placeholders})";
+        $stmt = $conn->prepare($sql);
 
         try {
-            $stmt->execute([
-                $fullname, $email, $phone, $hashed_password, $role, $age, $gender, 
-                $height, $weight, $goal, $activity, $diet_type, $allergies, $address, $latitude, $longitude
-            ]);
-
+            $stmt->execute($insertVals);
             $success = "Registration successful! You can now <a href='login.php' class='success-signin-link'>Sign In</a>.";
         } catch (PDOException $e) {
             $errors[] = "Database error: " . $e->getMessage();
@@ -212,11 +302,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         .section-divider::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
 
-        label { font-weight: 600; font-size: 14px; color: var(--dark-2); margin-bottom: 8px; display: flex; justify-content: space-between; }
+        label { font-weight: 600; font-size: 14px; color: var(--dark-2); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
         .req-star { color: #d32f2f; }
         .opt-label { color: var(--muted); font-weight: 400; }
         .field-hint { font-size: 12px; color: var(--muted); margin-top: 5px; }
         .password-note { font-size: 13px; color: var(--muted); margin-top: -10px; }
+
+        .auto-goal-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 9px;
+            border-radius: 999px;
+            background: var(--primary-soft);
+            color: var(--primary-dark);
+        }
+        .auto-goal-badge.manual {
+            background: #fef3c7;
+            color: #92400e;
+        }
+        .goal-helper-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-top: 6px;
+        }
+        .goal-helper-row .field-hint {
+            margin-top: 0;
+            line-height: 1.35;
+        }
+        .btn-reset-auto-goal {
+            background: transparent;
+            border: 1px solid #c9ebd8;
+            color: var(--primary-dark);
+            font-size: 11px;
+            font-weight: 700;
+            padding: 3px 8px;
+            border-radius: 8px;
+            cursor: pointer;
+            white-space: nowrap;
+            display: none;
+        }
+        .btn-reset-auto-goal.visible {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .btn-reset-auto-goal:hover {
+            background: var(--primary-soft);
+        }
 
         .form-control {
             width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line);
@@ -551,7 +688,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 <div class="form-group">
                     <label for="age">Age <span class="req-star">*</span></label>
-                    <input type="number" id="age" name="age" class="form-control" placeholder="e.g. 25" required value="<?php echo htmlspecialchars($age); ?>">
+                    <input type="number" id="age" name="age" min="10" max="120" class="form-control" placeholder="e.g. 25" required value="<?php echo htmlspecialchars($age); ?>">
                 </div>
 
                 <div class="form-group">
@@ -565,22 +702,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 <div class="form-group">
                     <label for="height">Height (cm) <span class="req-star">*</span></label>
-                    <input type="number" step="0.1" id="height" name="height" class="form-control" placeholder="e.g. 170" required value="<?php echo htmlspecialchars($height); ?>">
+                    <input type="number" step="0.1" id="height" name="height" min="50" max="260" class="form-control" placeholder="e.g. 170" required value="<?php echo htmlspecialchars($height); ?>">
                 </div>
 
                 <div class="form-group">
                     <label for="weight">Weight (kg) <span class="req-star">*</span></label>
-                    <input type="number" step="0.1" id="weight" name="weight" class="form-control" placeholder="e.g. 65" required value="<?php echo htmlspecialchars($weight); ?>">
+                    <input type="number" step="0.1" id="weight" name="weight" min="20" max="400" class="form-control" placeholder="e.g. 65" required value="<?php echo htmlspecialchars($weight); ?>">
                 </div>
 
                 <div class="form-group">
-                    <label for="goal">Primary Fitness Goal <span class="req-star">*</span></label>
+                    <label for="goal">
+                        <span>Primary Fitness Goal <span class="req-star">*</span></span>
+                        <span class="auto-goal-badge" id="goalModeBadge"><i class="fa-solid fa-wand-magic-sparkles"></i> Auto-Set</span>
+                    </label>
+                    <input type="hidden" id="goal_is_manual" name="goal_is_manual" value="<?php echo htmlspecialchars($goal_is_manual); ?>">
                     <select id="goal" name="goal" class="form-control" required>
                         <option value="">Select Goal</option>
                         <option value="lose" <?php if($goal == 'lose') echo 'selected'; ?>>Lose Weight</option>
                         <option value="maintain" <?php if($goal == 'maintain') echo 'selected'; ?>>Maintain Weight</option>
                         <option value="gain" <?php if($goal == 'gain') echo 'selected'; ?>>Gain Muscle</option>
                     </select>
+                    <div class="goal-helper-row">
+                        <span class="field-hint" id="autoGoalHint">Enter age, height, and weight to auto-set your recommended goal.</span>
+                        <button type="button" class="btn-reset-auto-goal" id="resetAutoGoalBtn" title="Re-apply BMI & age recommendation">
+                            <i class="fa-solid fa-rotate-left"></i> Auto
+                        </button>
+                    </div>
                 </div>
 
                 <div class="form-group">
@@ -656,6 +803,96 @@ const addressInput = document.getElementById('address');
 const suggestionsBox = document.getElementById('address-suggestions');
 const phoneInput = document.getElementById('phone');
 const registerForm = document.getElementById('registerForm');
+
+const ageInput = document.getElementById('age');
+const heightInput = document.getElementById('height');
+const weightInput = document.getElementById('weight');
+const goalSelect = document.getElementById('goal');
+const goalManualFlag = document.getElementById('goal_is_manual');
+const goalModeBadge = document.getElementById('goalModeBadge');
+const autoGoalHint = document.getElementById('autoGoalHint');
+const resetAutoGoalBtn = document.getElementById('resetAutoGoalBtn');
+
+function computeAutoGoalFromMetrics(ageVal, heightCm, weightKg) {
+    if (!heightCm || heightCm <= 0 || !weightKg || weightKg <= 0) {
+        return null;
+    }
+    const heightM = heightCm / 100;
+    const bmi = weightKg / (heightM * heightM);
+    const bmiRounded = Number(bmi.toFixed(1));
+
+    let category = 'Normal';
+    if (bmiRounded < 18.5) category = 'Underweight';
+    else if (bmiRounded < 25.0) category = 'Normal';
+    else if (bmiRounded < 30.0) category = 'Overweight';
+    else category = 'Obese';
+
+    const upperNormalThreshold = (ageVal >= 60) ? 27.0 : 25.0;
+    let goal = 'maintain';
+    let label = 'Maintain Weight';
+
+    if (bmiRounded < 18.5) {
+        goal = 'gain';
+        label = 'Gain Muscle';
+    } else if (bmiRounded >= upperNormalThreshold) {
+        goal = 'lose';
+        label = 'Lose Weight';
+    }
+
+    return {
+        goal,
+        label,
+        bmi: bmiRounded.toFixed(1),
+        category
+    };
+}
+
+function updateGoalBadgeUI(isManual) {
+    if (!goalModeBadge || !resetAutoGoalBtn) return;
+    if (isManual) {
+        goalModeBadge.classList.add('manual');
+        goalModeBadge.innerHTML = '<i class="fa-solid fa-pen"></i> Custom';
+        resetAutoGoalBtn.classList.add('visible');
+    } else {
+        goalModeBadge.classList.remove('manual');
+        goalModeBadge.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> Auto-Set';
+        resetAutoGoalBtn.classList.remove('visible');
+    }
+}
+
+function applyAutoGoal(forceAuto = false) {
+    const ageVal = parseInt(ageInput?.value || '0', 10) || 0;
+    const heightVal = parseFloat(heightInput?.value || '0') || 0;
+    const weightVal = parseFloat(weightInput?.value || '0') || 0;
+
+    if (forceAuto && goalManualFlag) {
+        goalManualFlag.value = '0';
+    }
+
+    const isManual = goalManualFlag && goalManualFlag.value === '1';
+    updateGoalBadgeUI(isManual);
+
+    const rec = computeAutoGoalFromMetrics(ageVal, heightVal, weightVal);
+    if (!rec) {
+        if (autoGoalHint) {
+            autoGoalHint.textContent = 'Enter age, height, and weight to auto-set your recommended goal.';
+        }
+        return;
+    }
+
+    if (!isManual && goalSelect) {
+        goalSelect.value = rec.goal;
+    }
+
+    if (autoGoalHint) {
+        const ageText = ageVal > 0 ? `, Age ${ageVal}` : '';
+        if (isManual) {
+            autoGoalHint.textContent = `BMI ${rec.bmi} (${rec.category}${ageText}) — suggested: ${rec.label}.`;
+        } else {
+            autoGoalHint.textContent = `BMI ${rec.bmi} (${rec.category}${ageText}) → Auto-set to ${rec.label}.`;
+        }
+    }
+}
 
 function sanitizePhoneValue(val) {
     return val.replace(/\D/g, '').slice(0, 11);
@@ -741,7 +978,24 @@ phoneInput.addEventListener('input', function() {
     this.value = sanitizePhoneValue(this.value);
 });
 
+[ageInput, heightInput, weightInput].forEach(el => {
+    el?.addEventListener('input', () => applyAutoGoal(false));
+    el?.addEventListener('change', () => applyAutoGoal(false));
+});
+
+goalSelect?.addEventListener('change', function() {
+    if (goalManualFlag) {
+        goalManualFlag.value = this.value !== '' ? '1' : '0';
+    }
+    applyAutoGoal(false);
+});
+
+resetAutoGoalBtn?.addEventListener('click', function() {
+    applyAutoGoal(true);
+});
+
 registerForm.addEventListener('submit', function(e) {
+    applyAutoGoal(false);
     const clientErrors = validateRegistrationForm();
     if (clientErrors.length > 0) {
         e.preventDefault();
@@ -950,6 +1204,8 @@ function checkPasswordStrength(password) {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
+    applyAutoGoal(false);
+
     const closeErrorBtn = document.getElementById('closeErrorModalBtn');
     if (closeErrorBtn) {
         closeErrorBtn.addEventListener('click', closeErrorModal);
