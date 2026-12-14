@@ -1,7 +1,9 @@
 <?php
 // Register_user.php
 session_start();
-require_once '../config.php'; // Database connection[cite: 3]
+require_once '../config.php'; // Database connection
+
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
 
 $errors = [];
 $success = "";
@@ -24,25 +26,25 @@ $latitude = "14.3498";
 $longitude = "121.0794";
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $firstname = trim($_POST['firstname']);
-    $middlename = trim($_POST['middlename']);
-    $lastname = trim($_POST['lastname']);
-    $address = trim($_POST['address']);
-    $email = trim($_POST['email']);
-    $password = $_POST['password'];
-    $confirm_password = $_POST['confirm_password'];
-    $phone = trim($_POST['phone']);
+    $firstname = trim($_POST['firstname'] ?? '');
+    $middlename = trim($_POST['middlename'] ?? '');
+    $lastname = trim($_POST['lastname'] ?? '');
+    $address = trim($_POST['address'] ?? '');
+    $email = trim($_POST['email'] ?? '');
+    $password = $_POST['password'] ?? '';
+    $confirm_password = $_POST['confirm_password'] ?? '';
+    $phone = preg_replace('/\D/', '', trim($_POST['phone'] ?? ''));
     $latitude = !empty($_POST['latitude']) ? floatval($_POST['latitude']) : 14.3498;
     $longitude = !empty($_POST['longitude']) ? floatval($_POST['longitude']) : 121.0794;
 
-    $age = intval($_POST['age']);
-    $gender = $_POST['gender'];
-    $height = floatval($_POST['height']);
-    $weight = floatval($_POST['weight']);
-    $goal = $_POST['goal'];
-    $activity = $_POST['activity'];
-    $diet_type = trim($_POST['diet_type']);
-    $allergies = trim($_POST['allergies']);
+    $age = intval($_POST['age'] ?? 0);
+    $gender = $_POST['gender'] ?? '';
+    $height = floatval($_POST['height'] ?? 0);
+    $weight = floatval($_POST['weight'] ?? 0);
+    $goal = $_POST['goal'] ?? '';
+    $activity = $_POST['activity'] ?? '';
+    $diet_type = trim($_POST['diet_type'] ?? '');
+    $allergies = trim($_POST['allergies'] ?? '');
 
     if (empty($firstname)) $errors[] = "First name is required.";
     if (empty($lastname)) $errors[] = "Last name is required.";
@@ -73,7 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = "Passwords do not match.";
     }
 
-    if (!preg_match('/^[0-9]{11}$/', $phone)) {
+    if (strlen($phone) !== 11 || !preg_match('/^[0-9]{11}$/', $phone)) {
         $errors[] = "Phone number must be exactly 11 digits.";
     }
 
@@ -107,7 +109,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $height, $weight, $goal, $activity, $diet_type, $allergies, $address, $latitude, $longitude
             ]);
 
-            $success = "Registration successful! You can now <a href='login.php' style='text-decoration: underline;'>Sign In</a>.";
+            $success = "Registration successful! You can now <a href='login.php' class='success-signin-link'>Sign In</a>.";
         } catch (PDOException $e) {
             $errors[] = "Database error: " . $e->getMessage();
         }
@@ -128,7 +130,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <!-- Leaflet CSS -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.3/dist/leaflet.css" />
 
-    <style>
+    <style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
         :root{
             --bg:#f5f8f6;
             --surface:#ffffff;
@@ -197,6 +199,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             display: flex; align-items: flex-start; gap: 12px; padding: 14px 18px; border-radius: 14px; margin-bottom: 24px;
             font-size: 14px; background: var(--success-bg); border: 1px solid var(--success-border); color: var(--success-text); 
         }
+        .success-signin-link { text-decoration: underline; font-weight: 700; }
 
         .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 24px; }
         .form-group { display: flex; flex-direction: column; position: relative; }
@@ -210,6 +213,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         .section-divider::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
 
         label { font-weight: 600; font-size: 14px; color: var(--dark-2); margin-bottom: 8px; display: flex; justify-content: space-between; }
+        .req-star { color: #d32f2f; }
+        .opt-label { color: var(--muted); font-weight: 400; }
+        .field-hint { font-size: 12px; color: var(--muted); margin-top: 5px; }
+        .password-note { font-size: 13px; color: var(--muted); margin-top: -10px; }
 
         .form-control {
             width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line);
@@ -287,7 +294,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             border: 1px solid var(--line);
         }
 
-        /* PINED ADDRESS CARD & CHOOSE BUTTON INSIDE MODAL */
         .map-footer-card {
             margin-top: 15px;
             background: var(--surface-2);
@@ -310,6 +316,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             font-size: 16px;
             margin-top: 2px;
         }
+        .selected-address-label {
+            font-size: 12px;
+            color: var(--muted);
+            display: block;
+            margin-bottom: 2px;
+        }
         .btn-choose-address {
             background: linear-gradient(135deg,#19ad70,#078151);
             color: white;
@@ -325,9 +337,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             gap: 8px;
             box-shadow: 0 8px 20px rgba(8,129,81,.2);
             transition: transform 0.2s;
+            opacity: 0.6;
+            pointer-events: none;
+        }
+        .btn-choose-address.ready {
+            opacity: 1;
+            pointer-events: auto;
         }
         .btn-choose-address:hover {
             transform: translateY(-2px);
+        }
+
+        .custom-pin-wrap {
+            background-color: #16a36a;
+            width: 36px;
+            height: 36px;
+            border-radius: 50% 50% 50% 0;
+            transform: rotate(-45deg);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            border: 2px solid white;
+        }
+        .custom-pin-icon {
+            transform: rotate(45deg);
+            color: white;
+            font-size: 16px;
         }
 
         .password-box { position: relative; width: 100%; }
@@ -339,8 +375,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         .password-segments-container { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
         .segments-track { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; width: 100%; }
-        .segment { height: 6px; background-color: #e2e8f0; border-radius: 3px; }
-        .strength-text-label { font-size: 12px; font-weight: 700; text-align: right; min-height: 18px; }
+        .segment { height: 6px; background-color: #e2e8f0; border-radius: 3px; transition: background-color 0.2s; }
+        .strength-text-label { font-size: 12px; font-weight: 700; text-align: right; min-height: 18px; color: var(--muted); }
 
         .btn-primary {
             display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -355,11 +391,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         .modal-overlay {
             position: fixed; inset: 0; background: rgba(7, 26, 18, 0.4);
-            backdrop-filter: blur(8px); z-index: 9999; display: flex;
+            backdrop-filter: blur(8px); z-index: 9999; display: none;
             justify-content: center; align-items: center; padding: 20px;
             opacity: 0; visibility: hidden; transition: all 0.3s ease;
         }
-        .modal-overlay.active { opacity: 1; visibility: visible; }
+        .modal-overlay.active { display: flex; opacity: 1; visibility: visible; }
         .modal-card {
             background: #ffffff; width: 100%; max-width: 440px; border-radius: 28px;
             padding: 40px 30px; box-shadow: 0 30px 80px rgba(7, 26, 18, 0.15); text-align: center;
@@ -381,19 +417,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 </head>
 <body>
 
-<div class="modal-overlay <?php echo !empty($errors) ? 'active' : ''; ?>" id="errorModal" style="<?php echo !empty($errors) ? 'display:flex;' : 'display:none;'; ?>">
+<div class="modal-overlay <?php echo !empty($errors) ? 'active' : ''; ?>" id="errorModal">
     <div class="modal-card">
         <div class="modal-icon"><i class="fa-solid fa-triangle-exclamation"></i></div>
         <h3 class="modal-title">Action Required</h3>
         <p class="modal-desc">Please complete the following required information to continue with your registration.</p>
         <div class="modal-errors">
             <ul id="errorList">
-                <?php foreach ($errors as$err): ?>
+                <?php foreach ($errors as $err): ?>
                     <li><?php echo htmlspecialchars($err); ?></li>
                 <?php endforeach; ?>
             </ul>
         </div>
-        <button type="button" class="btn-modal" onclick="closeErrorModal()">Got It, Let's Fix This</button>
+        <button type="button" class="btn-modal" id="closeErrorModalBtn">Got It, Let's Fix This</button>
     </div>
 </div>
 
@@ -419,36 +455,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
         <?php endif; ?>
 
-        <form method="POST" id="registerForm">
+        <form method="POST" id="registerForm" novalidate>
             <div class="form-grid">
                 
                 <div class="section-divider">Account Credentials</div>
 
                 <div class="form-group">
-                    <label for="firstname">First Name <span style="color: #d32f2f;">*</span></label>
+                    <label for="firstname">First Name <span class="req-star">*</span></label>
                     <input type="text" id="firstname" name="firstname" class="form-control" placeholder="Enter first name" required value="<?php echo htmlspecialchars($firstname); ?>">
                 </div>
 
                 <div class="form-group">
-                    <label for="middlename">Middle Name <span style="color: var(--muted); font-weight: 400;">(Optional)</span></label>
+                    <label for="middlename">Middle Name <span class="opt-label">(Optional)</span></label>
                     <input type="text" id="middlename" name="middlename" class="form-control" placeholder="Enter middle name" value="<?php echo htmlspecialchars($middlename); ?>">
                 </div>
 
                 <div class="form-group">
-                    <label for="lastname">Last Name <span style="color: #d32f2f;">*</span></label>
+                    <label for="lastname">Last Name <span class="req-star">*</span></label>
                     <input type="text" id="lastname" name="lastname" class="form-control" placeholder="Enter last name" required value="<?php echo htmlspecialchars($lastname); ?>">
                 </div>
 
                 <!-- ADDRESS FIELD WITH AUTOCOMPLETE & MAP PIN -->
                 <div class="form-group">
-                    <label for="address">Address <span style="color: #d32f2f;">*</span></label>
+                    <label for="address">Address <span class="req-star">*</span></label>
                     <div class="address-row">
                         <input type="text" id="address" name="address" class="form-control" placeholder="e.g. Biñan, Laguna" autocomplete="off" required value="<?php echo htmlspecialchars($address); ?>">
-                        <button type="button" class="btn-pick-map" onclick="openMapModal()">
+                        <button type="button" class="btn-pick-map" id="openMapModalBtn">
                             <i class="fa-solid fa-map-location-dot"></i> Pin Map
                         </button>
                     </div>
-                    <!-- Dropdown suggestions container -->
                     <div id="address-suggestions"></div>
 
                     <input type="hidden" id="latitude" name="latitude" value="<?php echo htmlspecialchars($latitude); ?>">
@@ -456,20 +491,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
 
                 <div class="form-group">
-                    <label for="email">Email Address <span style="color: #d32f2f;">*</span></label>
+                    <label for="email">Email Address <span class="req-star">*</span></label>
                     <input type="email" id="email" name="email" class="form-control" placeholder="name@example.com" required value="<?php echo htmlspecialchars($email); ?>">
                 </div>
 
                 <div class="form-group">
-                    <label for="phone">Phone Number <span style="color: #d32f2f;">*</span></label>
-                    <input type="text" id="phone" name="phone" class="form-control" placeholder="11 digits (e.g. 09123456789)" maxlength="11" oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 11);" required value="<?php echo htmlspecialchars($phone); ?>">
+                    <label for="phone">Phone Number <span class="req-star">*</span></label>
+                    <input
+                        type="tel"
+                        id="phone"
+                        name="phone"
+                        class="form-control"
+                        placeholder="11 digits (e.g. 09123456789)"
+                        inputmode="numeric"
+                        pattern="[0-9]{11}"
+                        minlength="11"
+                        maxlength="11"
+                        required
+                        value="<?php echo htmlspecialchars($phone); ?>"
+                    >
+                    <span class="field-hint">Must be exactly 11 digits (numbers only).</span>
                 </div>
 
                 <div class="form-group">
-                    <label for="password">Password <span style="color: #d32f2f;">*</span></label>
+                    <label for="password">Password <span class="req-star">*</span></label>
                     <div class="password-box">
-                        <input type="password" id="password" name="password" class="form-control" placeholder="••••••••••••" oninput="checkPasswordStrength(this.value)" required>
-                        <button type="button" class="toggle-password-icon" onclick="togglePasswordVisibility('password', this)" title="Show/Hide Password">
+                        <input type="password" id="password" name="password" class="form-control" placeholder="••••••••••••" required>
+                        <button type="button" class="toggle-password-icon" data-target="password" title="Show/Hide Password" aria-label="Show or hide password">
                             <i class="fa-regular fa-eye"></i>
                         </button>
                     </div>
@@ -481,33 +529,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <div class="segment" id="seg-3"></div>
                             <div class="segment" id="seg-4"></div>
                         </div>
-                        <div class="strength-text-label" id="strength-text" style="color: var(--muted);"></div>
+                        <div class="strength-text-label" id="strength-text"></div>
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label for="confirm_password">Confirm Password <span style="color: #d32f2f;">*</span></label>
+                    <label for="confirm_password">Confirm Password <span class="req-star">*</span></label>
                     <div class="password-box">
                         <input type="password" id="confirm_password" name="confirm_password" class="form-control" placeholder="Re-enter password" required>
-                        <button type="button" class="toggle-password-icon" onclick="togglePasswordVisibility('confirm_password', this)" title="Show/Hide Password">
+                        <button type="button" class="toggle-password-icon" data-target="confirm_password" title="Show/Hide Password" aria-label="Show or hide confirm password">
                             <i class="fa-regular fa-eye"></i>
                         </button>
                     </div>
                 </div>
 
-                <div class="form-group full-width" style="font-size: 13px; color: var(--muted); margin-top: -10px;">
+                <div class="form-group full-width password-note">
                     Password must be at least 8 characters long and include an uppercase letter (A-Z), lowercase letter (a-z), a number (0-9), and a special symbol (e.g. @, #, $, !).
                 </div>
 
                 <div class="section-divider">Physical & Health Profile</div>
 
                 <div class="form-group">
-                    <label for="age">Age <span style="color: #d32f2f;">*</span></label>
+                    <label for="age">Age <span class="req-star">*</span></label>
                     <input type="number" id="age" name="age" class="form-control" placeholder="e.g. 25" required value="<?php echo htmlspecialchars($age); ?>">
                 </div>
 
                 <div class="form-group">
-                    <label for="gender">Gender <span style="color: #d32f2f;">*</span></label>
+                    <label for="gender">Gender <span class="req-star">*</span></label>
                     <select id="gender" name="gender" class="form-control" required>
                         <option value="">Select Gender</option>
                         <option value="male" <?php if($gender == 'male') echo 'selected'; ?>>Male</option>
@@ -516,17 +564,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
 
                 <div class="form-group">
-                    <label for="height">Height (cm) <span style="color: #d32f2f;">*</span></label>
+                    <label for="height">Height (cm) <span class="req-star">*</span></label>
                     <input type="number" step="0.1" id="height" name="height" class="form-control" placeholder="e.g. 170" required value="<?php echo htmlspecialchars($height); ?>">
                 </div>
 
                 <div class="form-group">
-                    <label for="weight">Weight (kg) <span style="color: #d32f2f;">*</span></label>
+                    <label for="weight">Weight (kg) <span class="req-star">*</span></label>
                     <input type="number" step="0.1" id="weight" name="weight" class="form-control" placeholder="e.g. 65" required value="<?php echo htmlspecialchars($weight); ?>">
                 </div>
 
                 <div class="form-group">
-                    <label for="goal">Primary Fitness Goal <span style="color: #d32f2f;">*</span></label>
+                    <label for="goal">Primary Fitness Goal <span class="req-star">*</span></label>
                     <select id="goal" name="goal" class="form-control" required>
                         <option value="">Select Goal</option>
                         <option value="lose" <?php if($goal == 'lose') echo 'selected'; ?>>Lose Weight</option>
@@ -536,7 +584,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
 
                 <div class="form-group">
-                    <label for="activity">Daily Activity Level <span style="color: #d32f2f;">*</span></label>
+                    <label for="activity">Daily Activity Level <span class="req-star">*</span></label>
                     <select id="activity" name="activity" class="form-control" required>
                         <option value="">Select Activity</option>
                         <option value="low" <?php if($activity == 'low') echo 'selected'; ?>>Low (Sedentary)</option>
@@ -546,12 +594,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
 
                 <div class="form-group full-width">
-                    <label for="diet_type">Dietary Preference <span style="color: var(--muted); font-weight: 400;">(Optional)</span></label>
+                    <label for="diet_type">Dietary Preference <span class="opt-label">(Optional)</span></label>
                     <input type="text" id="diet_type" name="diet_type" class="form-control" placeholder="e.g. Filipino, Vegetarian, Keto" value="<?php echo htmlspecialchars($diet_type); ?>">
                 </div>
 
                 <div class="form-group full-width">
-                    <label for="allergies">Food Allergies or Restrictions <span style="color: var(--muted); font-weight: 400;">(Optional)</span></label>
+                    <label for="allergies">Food Allergies or Restrictions <span class="opt-label">(Optional)</span></label>
                     <textarea id="allergies" name="allergies" class="form-control" placeholder="List any food allergies..."><?php echo htmlspecialchars($allergies); ?></textarea>
                 </div>
 
@@ -573,21 +621,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div class="map-modal-box">
         <div class="map-modal-header">
             <h3>Set Your Location</h3>
-            <button type="button" class="close-map-modal" onclick="closeMapModal()"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" class="close-map-modal" id="closeMapModalBtn" aria-label="Close map modal"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div>
             <div id="modal-map-container"></div>
             
-            <!-- Address preview card and Choose Address button -->
             <div class="map-footer-card">
                 <div class="selected-address-info">
                     <i class="fa-solid fa-location-dot"></i>
                     <div>
-                        <strong style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 2px;">Selected Address:</strong>
+                        <strong class="selected-address-label">Selected Address:</strong>
                         <span id="modal-address-text">Click anywhere on the map to place a pin.</span>
                     </div>
                 </div>
-                <button type="button" id="btnChooseAddress" class="btn-choose-address" onclick="confirmSelectedAddress()" style="opacity: 0.6; pointer-events: none;">
+                <button type="button" id="btnChooseAddress" class="btn-choose-address">
                     <i class="fa-solid fa-check"></i> Choose Address
                 </button>
             </div>
@@ -596,8 +643,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 </div>
 
 <!-- Leaflet JS -->
-<script src="https://unpkg.com/leaflet@1.9.3/dist/leaflet.js"></script>
-<script>
+<script src="https://unpkg.com/leaflet@1.9.3/dist/leaflet.js" nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>"></script>
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
 let mapInstance = null;
 let markerInstance = null;
 let debounceTimer = null;
@@ -607,6 +654,101 @@ let tempAddressText = "";
 
 const addressInput = document.getElementById('address');
 const suggestionsBox = document.getElementById('address-suggestions');
+const phoneInput = document.getElementById('phone');
+const registerForm = document.getElementById('registerForm');
+
+function sanitizePhoneValue(val) {
+    return val.replace(/\D/g, '').slice(0, 11);
+}
+
+function showClientErrors(errorMessages) {
+    const errorList = document.getElementById('errorList');
+    const modal = document.getElementById('errorModal');
+    if (!errorList || !modal) return;
+
+    errorList.innerHTML = '';
+    errorMessages.forEach(msg => {
+        const li = document.createElement('li');
+        li.textContent = msg;
+        errorList.appendChild(li);
+    });
+    modal.classList.add('active');
+}
+
+function closeErrorModal() {
+    const modal = document.getElementById('errorModal');
+    if (modal) {
+        modal.classList.remove('active');
+    }
+}
+
+function validateRegistrationForm() {
+    const clientErrors = [];
+    const firstnameVal = document.getElementById('firstname').value.trim();
+    const lastnameVal = document.getElementById('lastname').value.trim();
+    const addressVal = document.getElementById('address').value.trim();
+    const emailVal = document.getElementById('email').value.trim();
+    const cleanPhone = sanitizePhoneValue(phoneInput.value);
+    phoneInput.value = cleanPhone;
+
+    const passwordVal = document.getElementById('password').value;
+    const confirmPasswordVal = document.getElementById('confirm_password').value;
+    const ageVal = parseInt(document.getElementById('age').value, 10);
+    const genderVal = document.getElementById('gender').value;
+    const heightVal = parseFloat(document.getElementById('height').value);
+    const weightVal = parseFloat(document.getElementById('weight').value);
+    const goalVal = document.getElementById('goal').value;
+    const activityVal = document.getElementById('activity').value;
+
+    if (!firstnameVal) clientErrors.push("First name is required.");
+    if (!lastnameVal) clientErrors.push("Last name is required.");
+    if (!addressVal) clientErrors.push("Address is required.");
+    if (!emailVal || !emailVal.includes('@')) clientErrors.push("Valid email format is required.");
+
+    if (cleanPhone.length !== 11) {
+        clientErrors.push("Phone number must be exactly 11 digits.");
+    }
+
+    if (!passwordVal) {
+        clientErrors.push("Password is required.");
+    } else if (passwordVal.length < 8) {
+        clientErrors.push("Password must be at least 8 characters long.");
+    } else if (!/[A-Z]/.test(passwordVal)) {
+        clientErrors.push("Password must contain at least one uppercase letter (A-Z).");
+    } else if (!/[a-z]/.test(passwordVal)) {
+        clientErrors.push("Password must contain at least one lowercase letter (a-z).");
+    } else if (!/[0-9]/.test(passwordVal)) {
+        clientErrors.push("Password must contain at least one number (0-9).");
+    } else if (!/[^a-zA-Z0-9]/.test(passwordVal)) {
+        clientErrors.push("Password must contain at least one special character (e.g. @, #, $, !).");
+    }
+
+    if (passwordVal !== confirmPasswordVal) {
+        clientErrors.push("Passwords do not match.");
+    }
+
+    if (!ageVal || ageVal <= 0) clientErrors.push("Valid age is required.");
+    if (!genderVal) clientErrors.push("Gender is required.");
+    if (!heightVal || heightVal <= 0) clientErrors.push("Valid height is required.");
+    if (!weightVal || weightVal <= 0) clientErrors.push("Valid weight is required.");
+    if (!goalVal) clientErrors.push("Primary fitness goal is required.");
+    if (!activityVal) clientErrors.push("Daily activity level is required.");
+
+    return clientErrors;
+}
+
+phoneInput.addEventListener('input', function() {
+    this.value = sanitizePhoneValue(this.value);
+});
+
+registerForm.addEventListener('submit', function(e) {
+    const clientErrors = validateRegistrationForm();
+    if (clientErrors.length > 0) {
+        e.preventDefault();
+        showClientErrors(clientErrors);
+        phoneInput.focus();
+    }
+});
 
 addressInput.addEventListener('input', function() {
     const query = this.value.trim();
@@ -664,10 +806,8 @@ function openMapModal() {
 
     setTimeout(() => {
         if (!mapInstance) {
-            // Default center muna sa Pilipinas (Biñan/Manila area)
             mapInstance = L.map('modal-map-container').setView([14.3498, 121.0794], 14);
 
-            // MapTiler Streets tile layer (Google Maps style)
             L.tileLayer('https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=ZkO2ll8wJho8o1zc1Sug', {
                 maxZoom: 19,
                 attribution: '&copy; MapTiler &copy; OpenStreetMap contributors'
@@ -677,14 +817,12 @@ function openMapModal() {
                 setPinPosition(e.latlng.lat, e.latlng.lng);
             });
 
-            // Subukang kunin ang GPS location ng device kung pinayagan sa settings
             if (navigator.geolocation) {
                 navigator.geolocation.getCurrentPosition(
                     (position) => {
                         const userLat = position.coords.latitude;
                         const userLng = position.coords.longitude;
                         mapInstance.setView([userLat, userLng], 15);
-                        // Optional: Awtomatikong i-set ang pin sa kasalukuyang GPS location
                         setPinPosition(userLat, userLng);
                     },
                     (error) => {
@@ -709,7 +847,7 @@ async function setPinPosition(lat, lng) {
 
     const customIcon = L.divIcon({
         className: 'custom-map-pin',
-        html: '<div style="background-color: #16a36a; width: 36px; height: 36px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(0,0,0,0.3); border: 2px solid white;"><i class="fa-solid fa-location-dot" style="transform: rotate(45deg); color: white; font-size: 16px;"></i></div>',
+        html: '<div class="custom-pin-wrap"><i class="fa-solid fa-location-dot custom-pin-icon"></i></div>',
         iconSize: [36, 36],
         iconAnchor: [18, 36],
         popupAnchor: [0, -36]
@@ -744,10 +882,8 @@ async function setPinPosition(lat, lng) {
         document.getElementById('modal-address-text').textContent = tempAddressText;
     }
 
-    // Enable ang "Choose Address" button kapag may pin na nakalagay
     const chooseBtn = document.getElementById('btnChooseAddress');
-    chooseBtn.style.opacity = '1';
-    chooseBtn.style.pointerEvents = 'auto';
+    chooseBtn.classList.add('ready');
 }
 
 function confirmSelectedAddress() {
@@ -758,14 +894,6 @@ function confirmSelectedAddress() {
             document.getElementById('address').value = tempAddressText;
         }
         closeMapModal();
-    }
-}
-
-function closeErrorModal() {
-    const modal = document.getElementById('errorModal');
-    if (modal) {
-        modal.classList.remove('active');
-        setTimeout(() => { modal.style.display = 'none'; }, 300);
     }
 }
 
@@ -805,9 +933,7 @@ function checkPasswordStrength(password) {
         return;
     }
 
-    let activeCount = strength;
-    if (activeCount > 4) activeCount = 4;
-
+    let activeCount = Math.min(strength, 4);
     let color = '#ef4444';
     let text = 'Weak';
     if (strength === 2) { color = '#f97316'; text = 'Fair'; }
@@ -822,6 +948,63 @@ function checkPasswordStrength(password) {
     textEl.textContent = text;
     textEl.style.color = color;
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+    const closeErrorBtn = document.getElementById('closeErrorModalBtn');
+    if (closeErrorBtn) {
+        closeErrorBtn.addEventListener('click', closeErrorModal);
+    }
+
+    const errorModal = document.getElementById('errorModal');
+    if (errorModal) {
+        errorModal.addEventListener('click', function(e) {
+            if (e.target === this) closeErrorModal();
+        });
+    }
+
+    const openMapBtn = document.getElementById('openMapModalBtn');
+    if (openMapBtn) {
+        openMapBtn.addEventListener('click', openMapModal);
+    }
+
+    const closeMapBtn = document.getElementById('closeMapModalBtn');
+    if (closeMapBtn) {
+        closeMapBtn.addEventListener('click', closeMapModal);
+    }
+
+    const chooseAddrBtn = document.getElementById('btnChooseAddress');
+    if (chooseAddrBtn) {
+        chooseAddrBtn.addEventListener('click', confirmSelectedAddress);
+    }
+
+    const mapModal = document.getElementById('mapModal');
+    if (mapModal) {
+        mapModal.addEventListener('click', function(e) {
+            if (e.target === this) closeMapModal();
+        });
+    }
+
+    document.querySelectorAll('.toggle-password-icon').forEach(btn => {
+        btn.addEventListener('click', function() {
+            const targetId = this.getAttribute('data-target');
+            if (targetId) togglePasswordVisibility(targetId, this);
+        });
+    });
+
+    const pwdInput = document.getElementById('password');
+    if (pwdInput) {
+        pwdInput.addEventListener('input', function() {
+            checkPasswordStrength(this.value);
+        });
+    }
+
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape') {
+            closeErrorModal();
+            closeMapModal();
+        }
+    });
+});
 </script>
 
 </body>
