@@ -58,11 +58,11 @@ class NutriAI {
                       . "\"days\": [ { \"day_number\": number, \"meals\": [ { \"type\": \"Breakfast|Lunch|Dinner|Snack\", \"name\": \"string with specific portion\", "
                       . "\"calories\": number, \"protein\": \"string\", \"carbs\": \"string\", \"fats\": \"string\", "
                       . "\"ingredients\": [\"string with exact quantity\"], "
-                      . "\"ingredient_items\": [ { \"name\": \"simple food ingredient e.g. chicken breast\", \"grams\": number, \"display\": \"150g chicken breast\" } ], "
+                      . "\"ingredient_items\": [ { \"name\": \"basic food ingredient name e.g. chicken breast, oats, egg, broccoli, banana\", \"grams\": number, \"display\": \"150g chicken breast\" } ], "
                       . "\"instructions\": [\"Step 1 clear cooking/preparation instruction\", \"Step 2...\"] } ] } ] } "
-                      . "CRITICAL: Make sure the 'day_number' in the 'days' array increments sequentially from 1 up to {$numDays} (e.g., 1, 2, 3, etc.), and do NOT repeat day numbers. Provide clear, practical step-by-step cooking instructions for each meal and realistic gram weights in 'ingredient_items'.";
+                      . "CRITICAL: Make sure 'day_number' increments sequentially from 1 up to {$numDays} without repeating day numbers. Use simple, standard basic food nouns in 'ingredient_items.name' so they match USDA Foundation foods, and write clear step-by-step cooking instructions using those ingredients.";
 
-        $userQuery = "User: {$formData['age']}yo, {$formData['weight']}kg, {$formData['height']}cm. Goal: {$goal}. Diet: {$dietType}. Activity: {$activityLevel}. Allergies: {$allergies}. Generate for exactly {$numDays} days with unique and correct day numbers and accurate cooking steps.";
+        $userQuery = "User: {$formData['age']}yo, {$formData['weight']}kg, {$formData['height']}cm. Goal: {$goal}. Diet: {$dietType}. Activity: {$activityLevel}. Allergies: {$allergies}. Generate for exactly {$numDays} days with unique and correct day numbers, clean USDA-friendly ingredient names, and accurate cooking steps.";
 
         $result = $this->fetchFromChat($systemPrompt, $userQuery, $cleanKey);
 
@@ -83,10 +83,10 @@ class NutriAI {
         $systemPrompt = "You are a Nutritionist AI. The user wants to REGENERATE A MEAL and needs 3 DIFFERENT OPTIONS. Return ONLY a valid JSON object. $allergyContext "
                       . "Structure: { \"alternatives\": [ { \"type\": \"$mealType\", \"name\": \"string with portion\", \"calories\": number, \"protein\": \"string\", \"carbs\": \"string\", \"fats\": \"string\", "
                       . "\"ingredients\": [\"string with quantity\"], "
-                      . "\"ingredient_items\": [ { \"name\": \"simple food ingredient\", \"grams\": number, \"display\": \"150g ingredient\" } ], "
+                      . "\"ingredient_items\": [ { \"name\": \"basic food ingredient name\", \"grams\": number, \"display\": \"150g ingredient\" } ], "
                       . "\"instructions\": [\"Step 1 clear cooking/preparation instruction\", \"Step 2...\"] } ] }";
         
-        $userQuery = "Generate 3 different $mealType alternatives. Target calories: around $targetCalories. Diet type: $diet. Make them delicious, varied, and include clear step-by-step cooking instructions and gram weights for each.";
+        $userQuery = "Generate 3 different $mealType alternatives. Target calories: around $targetCalories. Diet type: $diet. Use clean basic food ingredient names for USDA Foundation matching and include clear step-by-step cooking instructions for each.";
 
         return $this->fetchFromChat($systemPrompt, $userQuery, $cleanKey);
     }
@@ -105,8 +105,8 @@ class NutriAI {
         $ingList = !empty($ingredients) ? implode(', ', $ingredients) : 'standard ingredients for this dish';
 
         if (!empty($cleanKey)) {
-            $systemPrompt = "You are a helpful culinary and nutrition assistant. Provide concise, accurate, step-by-step cooking or preparation instructions for the given meal and its ingredients. Return ONLY a valid JSON object: { \"instructions\": [\"string\", \"string\"] } without numbering prefixes inside the strings.";
-            $userQuery = "Meal: {$mealName}. Ingredients: {$ingList}. Give 4 to 6 clear step-by-step cooking/preparation instructions.";
+            $systemPrompt = "You are a helpful culinary and nutrition assistant. Provide concise, accurate, step-by-step cooking or preparation instructions using ONLY the provided verified ingredients and portions. Return ONLY a valid JSON object: { \"instructions\": [\"string\", \"string\"] } without numbering prefixes inside the strings.";
+            $userQuery = "Meal: {$mealName}. Verified Ingredients: {$ingList}. Give 4 to 6 clear step-by-step cooking/preparation instructions based on these exact ingredients.";
 
             $res = $this->fetchFromChat($systemPrompt, $userQuery, $cleanKey, 2, 1);
             if (!empty($res['instructions']) && is_array($res['instructions'])) {
@@ -116,10 +116,10 @@ class NutriAI {
         }
 
         $fallbackSteps = [
-            "Prepare and measure all ingredients: {$ingList}.",
-            "Wash, chop, or marinate the main ingredients as needed for {$mealName}.",
-            "Cook over medium heat using healthy cooking methods (grilling, steaming, boiling, or light pan-searing) until fully cooked.",
-            "Plate the {$mealName} neatly according to your portion size and serve warm."
+            "Prepare and measure the verified ingredients: {$ingList}.",
+            "Wash, chop, or prep the ingredients cleanly for {$mealName}.",
+            "Cook over medium heat using healthy cooking methods (grilling, steaming, boiling, or light pan-searing) until done.",
+            "Plate {$mealName} according to your portion size and serve warm."
         ];
         $_SESSION['meal_instruction_cache'][$cacheKey] = $fallbackSteps;
         return $fallbackSteps;
@@ -163,6 +163,28 @@ class NutriAI {
 }
 
 /* =========================================================
+   HELPER: EXTRACT VERIFIED INGREDIENT LABELS FOR INSTRUCTIONS
+========================================================= */
+function extractVerifiedIngredientList(array $meal): array {
+    $list = [];
+    if (!empty($meal['usda_matched_details']) && is_array($meal['usda_matched_details'])) {
+        foreach ($meal['usda_matched_details'] as $md) {
+            $label = trim((string)($md['ingredient'] ?? ''));
+            if ($label !== '') {
+                $list[] = $label;
+            }
+        }
+    }
+    if (empty($list) && !empty($meal['ingredients']) && is_array($meal['ingredients'])) {
+        foreach ($meal['ingredients'] as $ing) {
+            $s = trim((string)$ing);
+            if ($s !== '') $list[] = $s;
+        }
+    }
+    return array_values(array_unique($list));
+}
+
+/* =========================================================
    AJAX HANDLERS
 ========================================================= */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
@@ -178,6 +200,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 foreach ($alts as &$altItem) {
                     if (is_array($altItem)) {
                         $altItem = $usdaVerifier->verifyMeal($altItem);
+                        $verifiedIngs = extractVerifiedIngredientList($altItem);
+                        if (empty($altItem['instructions']) || !is_array($altItem['instructions'])) {
+                            $altItem['instructions'] = $planner->generateCookingInstructions($altItem['name'] ?? 'Meal', $verifiedIngs);
+                        }
                     }
                 }
                 unset($altItem);
@@ -204,15 +230,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $mealIndex = (int)$_POST['meal_index'];
             $newMeal = json_decode($_POST['new_meal'], true);
 
-            if (empty($newMeal['instructions']) || !is_array($newMeal['instructions'])) {
-                $newMeal['instructions'] = $planner->generateCookingInstructions(
-                    $newMeal['name'] ?? 'Meal',
-                    $newMeal['ingredients'] ?? []
-                );
-            }
-
             if (is_array($newMeal)) {
                 $newMeal = $usdaVerifier->verifyMeal($newMeal);
+                $verifiedIngs = extractVerifiedIngredientList($newMeal);
+                if (empty($newMeal['instructions']) || !is_array($newMeal['instructions'])) {
+                    $newMeal['instructions'] = $planner->generateCookingInstructions(
+                        $newMeal['name'] ?? 'Meal',
+                        $verifiedIngs
+                    );
+                }
             }
 
             if (isset($_SESSION['meal_plan'])) {
@@ -300,7 +326,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             
             $summaryHtml = '<div style="background: #ffffff; border: 1px solid #e3ebe6; border-radius: 16px; padding: 16px; box-shadow: 0 4px 15px rgba(27,61,48,0.06); max-width: 480px; font-family: Inter, sans-serif; color: #193028;">';
             $summaryHtml .= '<div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #e3ebe6; padding-bottom: 10px; margin-bottom: 12px;">';
-            $summaryHtml .= '<div style="display: flex; align-items: center; gap: 8px;"><span style="font-size: 20px;">🥗</span><div><strong style="font-size: 14px; display: block;">Shared Weekly Meal Plan</strong><span style="font-size: 11px; color: #6c7b75;">Verified via USDA Foundation</span></div></div>';
+            $summaryHtml .= '<div style="display: flex; align-items: center; gap: 8px;"><span style="font-size: 20px;">🥗</span><div><strong style="font-size: 14px; display: block;">Shared Weekly Meal Plan</strong><span style="font-size: 11px; color: #6c7b75;">Ingredients & Macros Verified via USDA Foundation</span></div></div>';
             $summaryHtml .= '<span style="background: #e8f5ed; color: #3b8f63; font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 99px;">' . ($plan['summary']['total_avg_calories'] ?? '---') . ' kcal/day</span>';
             $summaryHtml .= '</div>';
 
@@ -327,7 +353,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $summaryHtml .= '</div>';
             }
             $summaryHtml .= '</div>';
-            $summaryHtml .= '<div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center;"><span style="font-size: 10px; color: #6c7b75; font-style: italic;">Generated by AI Diet Planner · USDA Foundation Verified</span>';
+            $summaryHtml .= '<div style="margin-top: 12px; display: flex; justify-content: space-between; align-items: center;"><span style="font-size: 10px; color: #6c7b75; font-style: italic;">Generated by AI Diet Planner · USDA Foundation Verified Ingredients</span>';
             $summaryHtml .= '<a href="nutritionist_edit_plan.php?client_id=' . $user_id . '" style="background: #0c6bba; color: #fff; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 6px; text-decoration: none;">✏️ Edit Plan</a></div>';
             $summaryHtml .= '</div>';
 
@@ -441,10 +467,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['action'])) {
                 $day['day_number'] = $index + 1;
                 $day['date'] = $startDate->format('F d, Y');
                 $startDate->modify('+1 day');
+
+                if (!empty($day['meals']) && is_array($day['meals'])) {
+                    foreach ($day['meals'] as &$mItem) {
+                        if (is_array($mItem)) {
+                            $mItem = $usdaVerifier->verifyMeal($mItem);
+                            $verifiedIngs = extractVerifiedIngredientList($mItem);
+                            if (empty($mItem['instructions']) || !is_array($mItem['instructions'])) {
+                                $mItem['instructions'] = $planner->generateCookingInstructions(
+                                    $mItem['name'] ?? 'Meal',
+                                    $verifiedIngs
+                                );
+                            }
+                        }
+                    }
+                    unset($mItem);
+                }
             }
             unset($day);
 
-            // Verify & recalculate nutrition using USDA FoodData Central (Foundation)
             $mealPlan = $usdaVerifier->verifyMealPlan($mealPlan);
 
             $_SESSION['meal_plan'] = $mealPlan;
@@ -682,6 +723,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 .macro small{display:block;text-transform:uppercase;font-size:9px;font-weight:800;color:#8a9892}.macro b{display:block;font-size:12px;}
 .ingredients{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
 .ingredient{background:#f3f5f4;border:1px solid var(--border);padding:5px 9px;border-radius:999px;font-size:11px;color:#596963}
+.ingredient.verified-ing{background:#e8f5ed;border-color:#b8dec7;color:#1b4d38;font-weight:600;}
 
 .meal-checkbox-wrapper { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; font-weight: 700; color: var(--green); cursor: pointer; }
 .meal-checkbox-wrapper input { width: 16px; height: 16px; accent-color: var(--green); cursor: pointer; }
@@ -727,6 +769,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
 .mo-ing-list{font-size:13.5px; color:var(--text); padding-left:18px; line-height:1.65; margin:0;}
 .mo-inst-box{margin-bottom:4px;}
 .mo-book-icon{color:#28a745;}
+.mo-note{font-size:11.5px; color:var(--muted); margin:0 0 10px;}
 
 .modal-section-box { background:#f8fbf9; border:1px solid var(--border); border-radius:14px; padding:14px 16px; margin-bottom:16px; }
 .modal-section-title { font-size:13px; font-weight:800; color:var(--navy); margin:0 0 10px; display:flex; align-items:center; gap:7px; text-transform:uppercase; letter-spacing:0.04em; }
@@ -766,7 +809,7 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
     </div>
     <div class="kabi-text-box">
       <h3 class="kabi-title">Kabi is preparing a meal plan...</h3>
-      <p class="kabi-subtitle">Please bear with us, building and verifying your nutrition strategy with USDA Foundation data!</p>
+      <p class="kabi-subtitle">Please bear with us, building and verifying ingredients &amp; macros with USDA Foundation data!</p>
       <div id="kabiCountdown" class="kabi-countdown-badge">
         Tinatayang natitira: ~12 segundo
       </div>
@@ -877,7 +920,12 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
               <h2>Custom Meal Plan</h2>
               <div class="verified-pill">
                 <i class="fa-solid fa-shield-check"></i>
-                <span>Verified with USDA FoodData Central (Foundation)</span>
+                <span>
+                  Ingredients &amp; Macros Verified via USDA FoodData Central (Foundation)
+                  <?php if (isset($mealPlan['summary']['verified_meals'], $mealPlan['summary']['total_meals'])): ?>
+                    (<?php echo (int)$mealPlan['summary']['verified_meals']; ?>/<?php echo (int)$mealPlan['summary']['total_meals']; ?> meals)
+                  <?php endif; ?>
+                </span>
               </div>
             </div>
             <div class="calorie"><small>Daily Average</small><strong id="summaryAvgCal"><?php echo htmlspecialchars((string)($mealPlan['summary']['total_avg_calories'] ?? '---')); ?> kcal</strong></div>
@@ -894,13 +942,19 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
                   $mealKey = "day_{$dayIndex}_meal_{$mealIndex}";
                   $isChecked = !empty($mealProgress[$mealKey]);
                   $mealJsonEncoded = htmlspecialchars(json_encode($meal), ENT_QUOTES, 'UTF-8');
+                  $matchedIngNames = [];
+                  if (!empty($meal['usda_matched_details']) && is_array($meal['usda_matched_details'])) {
+                      foreach ($meal['usda_matched_details'] as $md) {
+                          $matchedIngNames[strtolower(trim((string)($md['ingredient'] ?? '')))] = true;
+                      }
+                  }
                 ?>
                   <article class="meal <?php echo $isChecked ? 'completed' : ''; ?>" id="article_<?php echo $uid; ?>">
                     <div class="meal-type-wrapper">
                       <span class="meal-type"><?php echo htmlspecialchars($meal['type']); ?></span>
                       <div class="meal-cal">🔥 <?php echo htmlspecialchars((string)$meal['calories']); ?> cal</div>
                       <?php if (!empty($meal['usda_verified'])): ?>
-                        <span class="meal-usda-tag"><i class="fa-solid fa-check"></i> USDA Foundation</span>
+                        <span class="meal-usda-tag"><i class="fa-solid fa-check"></i> USDA Foundation Ingredients</span>
                       <?php endif; ?>
                       
                       <label class="meal-checkbox-wrapper">
@@ -931,8 +985,12 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
                         <div class="macro"><small>Fats</small><b class="m-fat"><?php echo htmlspecialchars($meal['fats']); ?></b></div>
                       </div>
                       <div class="ingredients">
-                        <?php foreach (($meal['ingredients'] ?? []) as $ing): ?>
-                          <span class="ingredient"><?php echo htmlspecialchars($ing); ?></span>
+                        <?php foreach (($meal['ingredients'] ?? []) as $ing):
+                          $isIngVerified = isset($matchedIngNames[strtolower(trim((string)$ing))]);
+                        ?>
+                          <span class="ingredient <?php echo $isIngVerified ? 'verified-ing' : ''; ?>">
+                            <?php echo htmlspecialchars($ing); ?><?php if ($isIngVerified): ?> ✓<?php endif; ?>
+                          </span>
                         <?php endforeach; ?>
                       </div>
                     </div>
@@ -1062,12 +1120,13 @@ a,button,input,select{font:inherit} a{color:inherit;text-decoration:none}
     </div>
 
     <div class="modal-section-box">
-      <h4 class="modal-section-title"><i class="fa-solid fa-basket-shopping modal-section-icon"></i> Ingredients</h4>
+      <h4 class="modal-section-title"><i class="fa-solid fa-basket-shopping modal-section-icon"></i> Ingredients (USDA Foundation Checked)</h4>
       <ul id="mo_ingredients" class="mo-ing-list"></ul>
     </div>
 
     <div class="modal-section-box mo-inst-box">
       <h4 class="modal-section-title"><i class="fa-solid fa-book-open mo-book-icon"></i> Step-by-Step Cooking Instructions</h4>
+      <p class="mo-note">Preparation steps guided by verified ingredient portions (USDA FoodData Central provides food nutrient data, not cooking step verification).</p>
       <ol id="mo_instructions" class="instruction-steps"></ol>
     </div>
   </div>
@@ -1298,9 +1357,21 @@ async function openMealOverview(mealJsonStr) {
     
     const ul = document.getElementById('mo_ingredients');
     ul.innerHTML = '';
+    const matchedMap = {};
+    (meal.usda_matched_details || []).forEach(md => {
+      if (md && md.ingredient) {
+        matchedMap[String(md.ingredient).toLowerCase().trim()] = md.usda_food || 'USDA Foundation';
+      }
+    });
+
     (meal.ingredients || []).forEach(ing => {
-      let li = document.createElement('li');
-      li.textContent = ing;
+      const li = document.createElement('li');
+      const key = String(ing).toLowerCase().trim();
+      if (matchedMap[key]) {
+        li.textContent = `${ing} (USDA Foundation: ${matchedMap[key]})`;
+      } else {
+        li.textContent = ing;
+      }
       ul.appendChild(li);
     });
 
@@ -1314,11 +1385,15 @@ async function openMealOverview(mealJsonStr) {
 
     ol.innerHTML = `<li><span class="step-badge">…</span><span>Loading cooking instructions...</span></li>`;
 
+    const verifiedList = (meal.usda_matched_details && meal.usda_matched_details.length > 0)
+      ? meal.usda_matched_details.map(m => m.ingredient).filter(Boolean)
+      : (meal.ingredients || []);
+
     try {
       const formData = new FormData();
       formData.append('action', 'get_cooking_instructions');
       formData.append('meal_name', meal.name);
-      formData.append('ingredients', JSON.stringify(meal.ingredients || []));
+      formData.append('ingredients', JSON.stringify(verifiedList));
 
       const res = await fetch(window.location.href, { method: 'POST', body: formData });
       const data = await res.json();
@@ -1492,10 +1567,14 @@ async function selectAlternative(mealObj, btnElement) {
       
       const ingredientsDiv = article.querySelector('.ingredients');
       ingredientsDiv.innerHTML = '';
+      const matchedSet = new Set(
+        (data.meal.usda_matched_details || []).map(m => String(m.ingredient || '').toLowerCase().trim())
+      );
       (data.meal.ingredients || []).forEach(i => {
         const span = document.createElement('span');
-        span.className = 'ingredient';
-        span.textContent = i;
+        const isV = matchedSet.has(String(i).toLowerCase().trim());
+        span.className = isV ? 'ingredient verified-ing' : 'ingredient';
+        span.textContent = isV ? `${i} ✓` : i;
         ingredientsDiv.appendChild(span);
       });
       

@@ -1,34 +1,64 @@
 <?php
 // usda_foundation_verifier.php
-// Verification class using USDA FoodData Central API (dataType = "Foundation") + local DB cache
 
 class UsdaFoundationVerifier
 {
     private PDO $conn;
     private string $apiKey;
     private string $searchUrl = 'https://api.nal.usda.gov/fdc/v1/foods/search';
+    private ?string $lastError = null;
 
     public function __construct(PDO $conn, ?string $apiKey = null)
     {
         $this->conn = $conn;
         $envKey = getenv('USDA_FDC_API_KEY');
-        $this->apiKey = $apiKey ?: ($envKey ?: (defined('USDA_FDC_API_KEY') ? USDA_FDC_API_KEY : 'DEMO_KEY'));
+        $this->apiKey = trim((string)($apiKey ?: ($envKey ?: (defined('USDA_FDC_API_KEY') ? USDA_FDC_API_KEY : 'DEMO_KEY'))));
+    }
+
+    public function getLastError(): ?string
+    {
+        return $this->lastError;
     }
 
     public function findFoundationFood(string $foodQuery): ?array
     {
+        $this->lastError = null;
         $cleanQuery = $this->normalizeFoodQuery($foodQuery);
         if ($cleanQuery === '') {
             return null;
         }
 
+        // 1. Check cache for normalized query
         $cached = $this->getCachedFood($cleanQuery);
         if ($cached !== null) {
             return $cached;
         }
 
+        // 2. Try primary search, then simplified core-noun fallback if needed
+        $candidates = array_values(array_unique(array_filter([
+            $cleanQuery,
+            $this->simplifyToCoreFood($cleanQuery)
+        ])));
+
+        foreach ($candidates as $queryCandidate) {
+            $cachedAlt = $this->getCachedFood($queryCandidate);
+            if ($cachedAlt !== null) {
+                return $cachedAlt;
+            }
+
+            $apiResult = $this->queryUsdaFoundationApi($queryCandidate, $cleanQuery);
+            if ($apiResult !== null) {
+                return $apiResult;
+            }
+        }
+
+        return null;
+    }
+
+    private function queryUsdaFoundationApi(string $apiQuery, string $cacheKeyQuery): ?array
+    {
         $payload = [
-            'query'      => $cleanQuery,
+            'query'      => $apiQuery,
             'dataType'   => ['Foundation'],
             'pageSize'   => 5,
             'pageNumber' => 1
@@ -54,12 +84,19 @@ class UsdaFoundationVerifier
         $curlErr  = curl_error($ch);
         curl_close($ch);
 
-        if ($response === false || $curlErr !== '' || $httpCode < 200 || $httpCode >= 300) {
+        if ($response === false || $curlErr !== '') {
+            $this->lastError = 'cURL error: ' . $curlErr;
+            return null;
+        }
+
+        if ($httpCode < 200 || $httpCode >= 300) {
+            $this->lastError = 'USDA API HTTP ' . $httpCode;
             return null;
         }
 
         $decoded = json_decode($response, true);
         if (!is_array($decoded) || empty($decoded['foods']) || !is_array($decoded['foods'])) {
+            $this->lastError = 'No Foundation foods returned for: ' . $apiQuery;
             return null;
         }
 
@@ -72,23 +109,43 @@ class UsdaFoundationVerifier
         }
 
         if ($selectedFood === null) {
-            $selectedFood = $decoded['foods'][0];
+            return null;
         }
 
-        $parsed = $this->extractPer100gMacros($selectedFood, $cleanQuery, $response);
-        $this->saveCachedFood($parsed);
+        $parsed = $this->extractPer100gMacros($selectedFood, $cacheKeyQuery, $response);
+        if ($parsed['fdc_id'] <= 0 || $parsed['calories_per_100g'] <= 0) {
+            return null;
+        }
 
+        $this->saveCachedFood($parsed);
         return $parsed;
     }
 
     private function normalizeFoodQuery(string $raw): string
     {
         $s = strtolower(trim($raw));
-        $s = preg_replace('/\b\d+(\.\d+)?\s*(g|kg|ml|oz|cups?|cup|tbsp|tsp|slices?|slice|pieces?|pcs?)\b/i', ' ', $s);
+        $s = preg_replace('/\b\d+(\.\d+)?\s*(g|kg|ml|oz|cups?|cup|tbsp|tsp|slices?|slice|pieces?|pcs?|cloves?|clove|medium|large|small)\b/i', ' ', $s);
         $s = preg_replace('/\([^)]*\)/', ' ', $s);
         $s = preg_replace('/[^a-z0-9\s-]/', ' ', $s);
         $s = preg_replace('/\s+/', ' ', trim($s));
         return $s;
+    }
+
+    private function simplifyToCoreFood(string $query): string
+    {
+        $stopWords = [
+            'fresh', 'raw', 'cooked', 'boiled', 'steamed', 'grilled', 'baked',
+            'roasted', 'fried', 'boneless', 'skinless', 'lean', 'chopped',
+            'diced', 'sliced', 'whole', 'organic', 'unsweetened', 'low-fat', 'low fat'
+        ];
+        $words = preg_split('/\s+/', $query) ?: [];
+        $filtered = [];
+        foreach ($words as $w) {
+            if ($w !== '' && !in_array($w, $stopWords, true)) {
+                $filtered[] = $w;
+            }
+        }
+        return trim(implode(' ', $filtered));
     }
 
     private function extractPer100gMacros(array $foodItem, string $cleanQuery, string $rawJson): array
@@ -160,6 +217,7 @@ class UsdaFoundationVerifier
         $verifiedFat = 0.0;
         $matchedCount = 0;
         $matchedFoods = [];
+        $unmatchedItems = [];
 
         foreach ($itemsToCheck as $ic) {
             $match = $this->findFoundationFood($ic['name']);
@@ -170,7 +228,15 @@ class UsdaFoundationVerifier
                 $verifiedCar += $match['carbs_per_100g'] * $factor;
                 $verifiedFat += $match['fat_per_100g'] * $factor;
                 $matchedCount++;
-                $matchedFoods[] = $match['description'] . ' (' . $ic['grams'] . 'g)';
+                $matchedFoods[] = [
+                    'ingredient' => $ic['display'],
+                    'grams'      => $ic['grams'],
+                    'fdc_id'     => $match['fdc_id'],
+                    'usda_food'  => $match['description'],
+                    'calories'   => round($match['calories_per_100g'] * $factor, 1)
+                ];
+            } else {
+                $unmatchedItems[] = $ic['display'];
             }
         }
 
@@ -188,7 +254,8 @@ class UsdaFoundationVerifier
         $meal['usda_dataset']         = 'USDA FoodData Central (Foundation)';
         $meal['usda_matched_count']   = $matchedCount;
         $meal['usda_total_checked']   = $totalChecked;
-        $meal['usda_matched_summary'] = $matchedFoods;
+        $meal['usda_matched_details'] = $matchedFoods;
+        $meal['usda_unmatched_items'] = $unmatchedItems;
 
         return $meal;
     }
