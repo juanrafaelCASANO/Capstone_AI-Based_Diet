@@ -9,7 +9,7 @@ if (!isset($_SESSION['user_id'])) {
     exit;
 }
 
-$account_id = $_SESSION['user_id'];
+$account_id = (int)$_SESSION['user_id'];
 $session_role = strtolower((string)($_SESSION['role'] ?? ''));
 
 function dbTableExists($conn, $tableName) {
@@ -126,6 +126,34 @@ function validateLicenseFormat($certText) {
     return ['valid' => false, 'note' => 'Include credential/license ID (e.g., PRC/RND + license number)'];
 }
 
+function isValidImageUpload(string $tmpPath, string $ext): bool {
+    if (!is_uploaded_file($tmpPath)) {
+        return false;
+    }
+    $imgInfo = @getimagesize($tmpPath);
+    if ($imgInfo === false) {
+        return false;
+    }
+    $allowedMimeByExt = [
+        'jpg'  => ['image/jpeg'],
+        'jpeg' => ['image/jpeg'],
+        'png'  => ['image/png'],
+        'gif'  => ['image/gif'],
+    ];
+    $allowedMimes = $allowedMimeByExt[$ext] ?? [];
+    if (empty($allowedMimes) || !in_array($imgInfo['mime'] ?? '', $allowedMimes, true)) {
+        return false;
+    }
+    if (class_exists('finfo')) {
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $detectedMime = $finfo->file($tmpPath);
+        if ($detectedMime && !in_array($detectedMime, $allowedMimes, true)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 $is_nutritionist = ($session_role === 'nutritionist');
 $nutriRow = null;
 $userRow = null;
@@ -148,6 +176,7 @@ if (!$is_nutritionist) {
     } elseif ($nutriRow) {
         $is_nutritionist = true;
     } else {
+        http_response_code(404);
         die("Profile not found.");
     }
 } else {
@@ -155,6 +184,7 @@ if (!$is_nutritionist) {
     $chkNutri->execute([$account_id]);
     $nutriRow = $chkNutri->fetch(PDO::FETCH_ASSOC);
     if (!$nutriRow) {
+        http_response_code(404);
         die("Profile not found.");
     }
 }
@@ -175,9 +205,9 @@ $hasUserPicCol = in_array('profile_pic', $userCols, true);
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
     $show_form = true;
 
-    $fullname = trim($_POST['fullname'] ?? '');
-    $email = trim($_POST['email'] ?? '');
-    $phone = trim($_POST['phone'] ?? '');
+    $fullname = trim((string)($_POST['fullname'] ?? ''));
+    $email = trim((string)($_POST['email'] ?? ''));
+    $phone = trim((string)($_POST['phone'] ?? ''));
 
     if ($fullname === '' || $email === '') {
         $error = "Full Name and Email are required.";
@@ -188,13 +218,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
 
         if (isset($_FILES['profile_pic']) && $_FILES['profile_pic']['error'] === UPLOAD_ERR_OK) {
             $allowed_exts = ['jpg', 'jpeg', 'png', 'gif'];
-            $file_name = $_FILES['profile_pic']['name'];
-            $file_tmp = $_FILES['profile_pic']['tmp_name'];
+            $file_name = (string)$_FILES['profile_pic']['name'];
+            $file_tmp = (string)$_FILES['profile_pic']['tmp_name'];
+            $file_size = (int)($_FILES['profile_pic']['size'] ?? 0);
             $file_ext = strtolower(pathinfo($file_name, PATHINFO_EXTENSION));
 
-            if (in_array($file_ext, $allowed_exts, true)) {
+            if ($file_size > 5 * 1024 * 1024) {
+                $error = "Image file must not exceed 5 MB.";
+            } elseif (!in_array($file_ext, $allowed_exts, true) || !isValidImageUpload($file_tmp, $file_ext)) {
+                $error = "Invalid image file. Only genuine JPG, PNG, and GIF images are allowed.";
+            } else {
                 $prefix = $is_nutritionist ? 'nutri_' : 'user_';
-                $new_file_name = $prefix . $account_id . '_' . time() . '.' . $file_ext;
+                $new_file_name = $prefix . $account_id . '_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $file_ext;
                 $upload_dir = '../uploads/profile_pics/';
 
                 if (!is_dir($upload_dir)) {
@@ -206,15 +241,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                 } else {
                     $error = "Failed to upload image. Check folder permissions.";
                 }
-            } else {
-                $error = "Invalid file type. Only JPG, PNG, and GIF are allowed.";
             }
+        } elseif (isset($_FILES['profile_pic']) && $_FILES['profile_pic']['error'] !== UPLOAD_ERR_NO_FILE) {
+            $error = "Upload error occurred while selecting the image.";
         }
 
         if ($error === "") {
             if ($is_nutritionist) {
-                $experience = trim($_POST['experience'] ?? '');
-                $certification = trim($_POST['certification'] ?? '');
+                $experience = trim((string)($_POST['experience'] ?? ''));
+                $certification = trim((string)($_POST['certification'] ?? ''));
 
                 $setClauses = ["fullname = ?", "email = ?", "phone = ?", "experience = ?", "certification = ?"];
                 $params = [$fullname, $email, $phone, $experience, $certification];
@@ -281,11 +316,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                         $params[] = $uploadedFileName;
                     }
                     if ($heightColName !== null) {
-                        $setClauses[] = "{$heightColName} = ?";
+                        $setClauses[] = "\"{$heightColName}\" = ?";
                         $params[] = $heightVal;
                     }
                     if ($weightColName !== null) {
-                        $setClauses[] = "{$weightColName} = ?";
+                        $setClauses[] = "\"{$weightColName}\" = ?";
                         $params[] = $weightVal;
                     }
                     if ($hasBmiCol) {
@@ -316,9 +351,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_profile'])) {
                                     elseif (in_array('height', $histCols, true)) { $insCols[] = 'height'; $insVals[] = $heightVal; }
                                     if (in_array('weight_kg', $histCols, true)) { $insCols[] = 'weight_kg'; $insVals[] = $weightVal; }
                                     elseif (in_array('weight', $histCols, true)) { $insCols[] = 'weight'; $insVals[] = $weightVal; }
-                                    if (in_array('bmi_category', $histCols, true)) { $insCols[] = 'bmi_category'; $insVals[] = $computedBmi['category']; }
+                                    if (in_array('bmi_category', $histCols, true)) {
+                                        $insCols[] = 'bmi_category';
+                                        $insVals[] = $computedBmi['category'];
+                                    }
+                                    $quotedCols = implode(', ', array_map(fn($c) => "\"{$c}\"", $insCols));
                                     $placeholders = implode(', ', array_fill(0, count($insCols), '?'));
-                                    $histStmt = $conn->prepare("INSERT INTO bmi_history (" . implode(', ', $insCols) . ") VALUES ({$placeholders})");
+                                    $histStmt = $conn->prepare("INSERT INTO \"bmi_history\" ({$quotedCols}) VALUES ({$placeholders})");
                                     $histStmt->execute($insVals);
                                 }
                             } catch (Exception $e) {
@@ -349,6 +388,7 @@ if ($is_nutritionist) {
 }
 
 if (!$profile) {
+    http_response_code(404);
     die("Profile not found.");
 }
 
@@ -375,11 +415,12 @@ try {
     $pending_appointments_count = 0;
 }
 
-$displayName = $profile['fullname'] ?? ($is_nutritionist ? 'Nutritionist' : 'User');
-$displayEmail = $profile['email'] ?? '';
-$displayPhone = $profile['phone'] ?? '';
-$profilePicFile = $profile['profile_pic'] ?? '';
-$hasProfilePic = ($profilePicFile !== '' && file_exists('../uploads/profile_pics/' . $profilePicFile));
+$displayName = (string)($profile['fullname'] ?? ($is_nutritionist ? 'Nutritionist' : 'User'));
+$displayEmail = (string)($profile['email'] ?? '');
+$displayPhone = (string)($profile['phone'] ?? '');
+$safePicName = basename(trim((string)($profile['profile_pic'] ?? '')));
+$hasProfilePic = ($safePicName !== '' && file_exists('../uploads/profile_pics/' . $safePicName));
+$profilePicUrl = $hasProfilePic ? ('../uploads/profile_pics/' . rawurlencode($safePicName)) : '';
 
 $rawHeight = $profile['height'] ?? ($profile['height_cm'] ?? null);
 $rawWeight = $profile['weight'] ?? ($profile['weight_kg'] ?? null);
@@ -394,6 +435,10 @@ $currentGoalLabel = !$is_nutritionist
     : '';
 
 $certCheck = $is_nutritionist ? validateLicenseFormat($profile['certification'] ?? '') : null;
+
+$initialChar = function_exists('mb_substr')
+    ? strtoupper(mb_substr($displayName, 0, 1, 'UTF-8'))
+    : strtoupper(substr($displayName, 0, 1));
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -492,12 +537,12 @@ a { color: inherit; }
 }
 
 .sidebar-bottom { margin-top: auto; border-top: 1px solid rgba(255,255,255,.1); padding-top: 16px; }
-.sidebar-bottom a.logout {
-  display: flex; align-items: center; gap: 12px; text-decoration: none; padding: 13px 12px;
-  border-radius: 12px; color: #f8d7da; font-size: 14px; font-weight: 650;
-  transition: background .2s, transform .2s;
+.sidebar-bottom button.logout {
+  display: flex; align-items: center; gap: 12px; width: 100%; background: transparent; border: 0;
+  text-align: left; padding: 13px 12px; border-radius: 12px; color: #f8d7da; font-size: 14px; font-weight: 650;
+  cursor: pointer; transition: background .2s, transform .2s;
 }
-.sidebar-bottom a.logout:hover { background: rgba(220,53,69,.2); transform: translateX(2px); }
+.sidebar-bottom button.logout:hover { background: rgba(220,53,69,.2); transform: translateX(2px); }
 
 /* LOGOUT MODAL STYLES */
 .logout-modal-overlay {
@@ -825,7 +870,7 @@ a { color: inherit; }
     <?php endif; ?>
 
     <div class="sidebar-bottom">
-      <a class="logout" href="javascript:void(0);" id="openLogoutBtn"><span class="nav-icon">↪</span>Logout</a>
+      <button type="button" class="logout" id="openLogoutBtn"><span class="nav-icon">↪</span>Logout</button>
     </div>
   </aside>
 
@@ -842,26 +887,26 @@ a { color: inherit; }
       <a class="profile-link" href="profile.php" title="View Profile">
         <div class="avatar-small">
           <?php if ($hasProfilePic): ?>
-            <img src="../uploads/profile_pics/<?= htmlspecialchars($profilePicFile); ?>" alt="Profile">
+            <img src="<?= htmlspecialchars($profilePicUrl, ENT_QUOTES, 'UTF-8'); ?>" alt="Profile">
           <?php else: ?>
-            <?= htmlspecialchars(strtoupper(substr($displayName, 0, 1))); ?>
+            <?= htmlspecialchars($initialChar, ENT_QUOTES, 'UTF-8'); ?>
           <?php endif; ?>
         </div>
-        <span class="profile-name"><?= htmlspecialchars($displayName); ?></span>
+        <span class="profile-name"><?= htmlspecialchars($displayName, ENT_QUOTES, 'UTF-8'); ?></span>
       </a>
     </header>
 
     <?php if ($message !== ""): ?>
       <div class="alert alert-success">
         <span>✅</span>
-        <span><?= htmlspecialchars($message); ?></span>
+        <span><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8'); ?></span>
       </div>
     <?php endif; ?>
 
     <?php if ($error !== ""): ?>
       <div class="alert alert-error">
         <span>❌</span>
-        <span><?= htmlspecialchars($error); ?></span>
+        <span><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></span>
       </div>
     <?php endif; ?>
 
@@ -870,35 +915,35 @@ a { color: inherit; }
       <div class="card profile-sidebar-card">
         <div class="avatar-large-wrap">
           <?php if ($hasProfilePic): ?>
-            <img src="../uploads/profile_pics/<?= htmlspecialchars($profilePicFile); ?>" alt="Profile Picture">
+            <img src="<?= htmlspecialchars($profilePicUrl, ENT_QUOTES, 'UTF-8'); ?>" alt="Profile Picture">
           <?php else: ?>
-            <?= htmlspecialchars(strtoupper(substr($displayName, 0, 1))); ?>
+            <?= htmlspecialchars($initialChar, ENT_QUOTES, 'UTF-8'); ?>
           <?php endif; ?>
         </div>
-        <h2><?= htmlspecialchars($displayName); ?></h2>
+        <h2><?= htmlspecialchars($displayName, ENT_QUOTES, 'UTF-8'); ?></h2>
 
         <?php if ($is_nutritionist): ?>
           <?php
-            $status = strtolower($profile['status'] ?? 'active');
+            $status = strtolower((string)($profile['status'] ?? 'active'));
             $status_class = ($status === 'active') ? 'active' : (($status === 'inactive') ? 'inactive' : 'pending');
           ?>
-          <div class="status-badge <?= $status_class; ?>">
+          <div class="status-badge <?= htmlspecialchars($status_class, ENT_QUOTES, 'UTF-8'); ?>">
             <span><?= ($status === 'active') ? '●' : '○'; ?></span>
-            <?= ucfirst($status); ?>
+            <?= htmlspecialchars(ucfirst($status), ENT_QUOTES, 'UTF-8'); ?>
           </div>
         <?php elseif ($bmiInfo): ?>
-          <div class="status-badge <?= htmlspecialchars($bmiInfo['badge_class']); ?>">
+          <div class="status-badge <?= htmlspecialchars($bmiInfo['badge_class'], ENT_QUOTES, 'UTF-8'); ?>">
             <span>●</span>
-            BMI: <?= htmlspecialchars($bmiInfo['bmi']); ?> (<?= htmlspecialchars($bmiInfo['category']); ?>)
+            BMI: <?= htmlspecialchars($bmiInfo['bmi'], ENT_QUOTES, 'UTF-8'); ?> (<?= htmlspecialchars($bmiInfo['category'], ENT_QUOTES, 'UTF-8'); ?>)
           </div>
           <div class="bmi-summary-box">
             <div class="bmi-summary-top">
               <span class="bmi-summary-label">Current BMI &amp; Goal</span>
-              <span class="bmi-summary-val"><?= htmlspecialchars($bmiInfo['bmi']); ?></span>
+              <span class="bmi-summary-val"><?= htmlspecialchars($bmiInfo['bmi'], ENT_QUOTES, 'UTF-8'); ?></span>
             </div>
             <div class="bmi-summary-sub">
-              <strong>Goal:</strong> <?= htmlspecialchars($currentGoalLabel); ?><br>
-              <?= htmlspecialchars($bmiInfo['guidance']); ?>
+              <strong>Goal:</strong> <?= htmlspecialchars($currentGoalLabel, ENT_QUOTES, 'UTF-8'); ?><br>
+              <?= htmlspecialchars($bmiInfo['guidance'], ENT_QUOTES, 'UTF-8'); ?>
             </div>
           </div>
         <?php else: ?>
@@ -927,59 +972,59 @@ a { color: inherit; }
         <div class="info-grid">
           <div class="info-item">
             <label>Full Name</label>
-            <div><?= htmlspecialchars($displayName); ?></div>
+            <div><?= htmlspecialchars($displayName, ENT_QUOTES, 'UTF-8'); ?></div>
           </div>
 
           <div class="info-item">
             <label>Email Address</label>
-            <div><?= htmlspecialchars($displayEmail); ?></div>
+            <div><?= htmlspecialchars($displayEmail, ENT_QUOTES, 'UTF-8'); ?></div>
           </div>
 
           <div class="info-item">
             <label>Phone Number</label>
-            <div><?= htmlspecialchars($displayPhone !== '' ? $displayPhone : 'N/A'); ?></div>
+            <div><?= htmlspecialchars($displayPhone !== '' ? $displayPhone : 'N/A', ENT_QUOTES, 'UTF-8'); ?></div>
           </div>
 
           <?php if ($is_nutritionist): ?>
             <div class="info-item">
               <label>Years of Experience</label>
-              <div><?= htmlspecialchars($profile['experience'] ?? 'N/A'); ?></div>
+              <div><?= htmlspecialchars((string)($profile['experience'] ?? 'N/A'), ENT_QUOTES, 'UTF-8'); ?></div>
             </div>
 
             <div class="info-item span-full">
               <label>Certification / License</label>
-              <div><?= htmlspecialchars($profile['certification'] ?? 'N/A'); ?></div>
-              <span class="info-sub"><?= htmlspecialchars($certCheck['note']); ?></span>
+              <div><?= htmlspecialchars((string)($profile['certification'] ?? 'N/A'), ENT_QUOTES, 'UTF-8'); ?></div>
+              <span class="info-sub"><?= htmlspecialchars((string)($certCheck['note'] ?? ''), ENT_QUOTES, 'UTF-8'); ?></span>
             </div>
           <?php else: ?>
             <div class="info-item">
               <label>BMI &amp; Fitness Goal</label>
               <div>
                 <?php if ($bmiInfo): ?>
-                  <?= htmlspecialchars($bmiInfo['bmi']); ?> kg/m² — <?= htmlspecialchars($bmiInfo['category']); ?> (<?= htmlspecialchars($currentGoalLabel); ?>)
+                  <?= htmlspecialchars($bmiInfo['bmi'], ENT_QUOTES, 'UTF-8'); ?> kg/m² — <?= htmlspecialchars($bmiInfo['category'], ENT_QUOTES, 'UTF-8'); ?> (<?= htmlspecialchars($currentGoalLabel, ENT_QUOTES, 'UTF-8'); ?>)
                 <?php else: ?>
                   N/A (Set height &amp; weight)
                 <?php endif; ?>
               </div>
               <?php if ($bmiInfo): ?>
-                <span class="info-sub"><?= htmlspecialchars($bmiInfo['guidance']); ?></span>
+                <span class="info-sub"><?= htmlspecialchars($bmiInfo['guidance'], ENT_QUOTES, 'UTF-8'); ?></span>
               <?php endif; ?>
             </div>
 
             <div class="info-item">
               <label>Height</label>
-              <div><?= $heightDisplay !== null ? htmlspecialchars(rtrim(rtrim(number_format($heightDisplay, 2, '.', ''), '0'), '.')) . ' cm' : 'N/A'; ?></div>
+              <div><?= $heightDisplay !== null ? htmlspecialchars(rtrim(rtrim(number_format($heightDisplay, 2, '.', ''), '0'), '.'), ENT_QUOTES, 'UTF-8') . ' cm' : 'N/A'; ?></div>
             </div>
 
             <div class="info-item">
               <label>Weight</label>
-              <div><?= $weightDisplay !== null ? htmlspecialchars(rtrim(rtrim(number_format($weightDisplay, 2, '.', ''), '0'), '.')) . ' kg' : 'N/A'; ?></div>
+              <div><?= $weightDisplay !== null ? htmlspecialchars(rtrim(rtrim(number_format($weightDisplay, 2, '.', ''), '0'), '.'), ENT_QUOTES, 'UTF-8') . ' kg' : 'N/A'; ?></div>
             </div>
           <?php endif; ?>
 
           <div class="info-item span-full">
             <label>Member Since</label>
-            <div><?= isset($profile['created_at']) ? date("F d, Y", strtotime($profile['created_at'])) : 'N/A'; ?></div>
+            <div><?= !empty($profile['created_at']) ? htmlspecialchars(date("F d, Y", strtotime((string)$profile['created_at'])), ENT_QUOTES, 'UTF-8') : 'N/A'; ?></div>
           </div>
         </div>
       </div>
@@ -994,44 +1039,44 @@ a { color: inherit; }
           <div class="form-grid">
             <div class="form-group full">
               <label for="fullname">Full Name</label>
-              <input type="text" id="fullname" name="fullname" value="<?= htmlspecialchars($displayName); ?>" required>
+              <input type="text" id="fullname" name="fullname" value="<?= htmlspecialchars($displayName, ENT_QUOTES, 'UTF-8'); ?>" required>
             </div>
 
             <div class="form-group">
               <label for="email">Email Address</label>
-              <input type="email" id="email" name="email" value="<?= htmlspecialchars($displayEmail); ?>" required>
+              <input type="email" id="email" name="email" value="<?= htmlspecialchars($displayEmail, ENT_QUOTES, 'UTF-8'); ?>" required>
             </div>
 
             <div class="form-group">
               <label for="phone">Phone Number</label>
-              <input type="text" id="phone" name="phone" value="<?= htmlspecialchars($displayPhone); ?>">
+              <input type="text" id="phone" name="phone" value="<?= htmlspecialchars($displayPhone, ENT_QUOTES, 'UTF-8'); ?>">
             </div>
 
             <?php if ($is_nutritionist): ?>
               <div class="form-group">
                 <label for="experience">Years of Experience</label>
-                <input type="text" id="experience" name="experience" placeholder="e.g. 5 Years" value="<?= htmlspecialchars($profile['experience'] ?? ''); ?>">
+                <input type="text" id="experience" name="experience" placeholder="e.g. 5 Years" value="<?= htmlspecialchars((string)($profile['experience'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>">
               </div>
 
               <div class="form-group">
                 <label for="certification">Certification / License</label>
-                <input type="text" id="certification" name="certification" placeholder="e.g. RND, PRC License #123456" value="<?= htmlspecialchars($profile['certification'] ?? ''); ?>">
+                <input type="text" id="certification" name="certification" placeholder="e.g. RND, PRC License #123456" value="<?= htmlspecialchars((string)($profile['certification'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>">
                 <span class="file-hint">Include credential/license reference for verification review.</span>
               </div>
             <?php else: ?>
               <div class="form-group">
                 <label for="height_cm">Height (cm)</label>
-                <input type="number" step="0.1" min="50" max="260" id="height_cm" name="height_cm" placeholder="e.g. 168" value="<?= $heightDisplay !== null ? htmlspecialchars((string)$heightDisplay) : ''; ?>">
+                <input type="number" step="0.1" min="50" max="260" id="height_cm" name="height_cm" placeholder="e.g. 168" value="<?= $heightDisplay !== null ? htmlspecialchars((string)$heightDisplay, ENT_QUOTES, 'UTF-8') : ''; ?>">
               </div>
 
               <div class="form-group">
                 <label for="weight_kg">Weight (kg)</label>
-                <input type="number" step="0.1" min="20" max="400" id="weight_kg" name="weight_kg" placeholder="e.g. 62" value="<?= $weightDisplay !== null ? htmlspecialchars((string)$weightDisplay) : ''; ?>">
+                <input type="number" step="0.1" min="20" max="400" id="weight_kg" name="weight_kg" placeholder="e.g. 62" value="<?= $weightDisplay !== null ? htmlspecialchars((string)$weightDisplay, ENT_QUOTES, 'UTF-8') : ''; ?>">
               </div>
 
               <div class="form-group full">
                 <div class="live-bmi-preview" id="liveBmiPreview" data-age="<?= (int)$profileAge; ?>">
-                  <?= $bmiInfo ? ('Preview BMI: <strong>' . htmlspecialchars($bmiInfo['bmi']) . '</strong> (' . htmlspecialchars($bmiInfo['category']) . ') • Auto Goal: <strong>' . htmlspecialchars($goalInfo['goal_label'] ?? $currentGoalLabel) . '</strong>') : 'Enter both height (cm) and weight (kg) to preview BMI and goal.'; ?>
+                  <?= $bmiInfo ? ('Preview BMI: <strong>' . htmlspecialchars($bmiInfo['bmi'], ENT_QUOTES, 'UTF-8') . '</strong> (' . htmlspecialchars($bmiInfo['category'], ENT_QUOTES, 'UTF-8') . ') • Auto Goal: <strong>' . htmlspecialchars((string)($goalInfo['goal_label'] ?? $currentGoalLabel), ENT_QUOTES, 'UTF-8') . '</strong>') : 'Enter both height (cm) and weight (kg) to preview BMI and goal.'; ?>
                 </div>
               </div>
             <?php endif; ?>
@@ -1039,7 +1084,7 @@ a { color: inherit; }
             <div class="form-group full">
               <label for="profile_pic">Profile Picture</label>
               <input type="file" id="profile_pic" name="profile_pic" accept="image/png, image/jpeg, image/jpg, image/gif">
-              <span class="file-hint">Leave blank if you do not want to change the current photo.</span>
+              <span class="file-hint">Leave blank if you do not want to change the current photo (max 5 MB).</span>
             </div>
           </div>
 
@@ -1067,6 +1112,15 @@ a { color: inherit; }
 </div>
 
 <script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 document.getElementById('editProfileBtn')?.addEventListener('click', function() {
   document.getElementById('readOnlyProfile')?.classList.add('panel-hidden');
   document.getElementById('editProfileForm')?.classList.remove('panel-hidden');
@@ -1105,7 +1159,7 @@ function updateLiveBmiPreview() {
   if (val < 18.5) goalLabel = 'Gain Muscle';
   else if (val >= upperNormal) goalLabel = 'Lose Weight';
 
-  preview.innerHTML = `Preview BMI: <strong>${bmi}</strong> (${cat}) • Auto Goal: <strong>${goalLabel}</strong>`;
+  preview.innerHTML = 'Preview BMI: <strong>' + escapeHtml(bmi) + '</strong> (' + escapeHtml(cat) + ') • Auto Goal: <strong>' + escapeHtml(goalLabel) + '</strong>';
 }
 
 document.getElementById('height_cm')?.addEventListener('input', updateLiveBmiPreview);
