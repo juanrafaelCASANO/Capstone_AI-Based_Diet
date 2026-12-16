@@ -1800,6 +1800,3 @@ async function selectAlternative(mealObj, btnElement) {
 </script>
 </body>
 </html>
-```[cite: 13]
-
-Kumpleto na iyan mula `<?php` hanggang `</html>`[cite: 13]. Gusto mo bang i-paste rin ang `dashboard.php` mo para i-sync natin ang Progress Monitor goal niya nang buo?
