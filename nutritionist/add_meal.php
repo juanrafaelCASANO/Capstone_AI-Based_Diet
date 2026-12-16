@@ -1,7 +1,7 @@
 <?php
 session_start();
 
-// Subukang itaas ang PHP upload at POST limits para sa 5-10MB files
+// Attempt to increase PHP upload and POST limits for up to 10 MB files
 @ini_set('upload_max_filesize', '10M');
 @ini_set('post_max_size', '12M');
 @ini_set('memory_limit', '128M');
@@ -9,19 +9,20 @@ session_start();
 
 require_once '../config.php';
 
-if (!isset($_SESSION['user_id'])) {
+if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'nutritionist') {
     header("Location: ../auth/login.php");
     exit();
 }
 
+$nonce = $csp_nonce ?? (defined('CSP_NONCE') ? CSP_NONCE : base64_encode(random_bytes(16)));
 const MAX_MEAL_PHOTO_BYTES = 10 * 1024 * 1024; // 10 MB
 
 $nutri_id = $_SESSION['user_id'];
 $message = "";
 
 /**
- * Nag-a-upload ng meal photo sa Supabase Storage bucket at nagbabalik ng public URL.
- * Kapag may error, nilalagyan nito ang $errorDetail para malinaw kung ano ang nangyari.
+ * Uploads a meal photo to Supabase Storage and returns its public URL.
+ * Populates $errorDetail when an error occurs.
  */
 function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', ?string &$errorDetail = null): string {
     $errorDetail = null;
@@ -40,17 +41,17 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', 
     );
 
     if ($supabaseUrl === '' || $serviceKey === '') {
-        $errorDetail = "Hindi naka-set ang SUPABASE_URL o SUPABASE_KEY sa environment.";
+        $errorDetail = "SUPABASE_URL or SUPABASE_KEY is not configured in the environment.";
         return '';
     }
 
     if (empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
-        $errorDetail = "Walang valid na temporary uploaded file na natanggap.";
+        $errorDetail = "No valid temporary uploaded file was received.";
         return '';
     }
 
     if (!function_exists('curl_init')) {
-        $errorDetail = "Hindi naka-enable ang PHP cURL extension sa server.";
+        $errorDetail = "PHP cURL extension is not enabled on this server.";
         return '';
     }
 
@@ -65,7 +66,7 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', 
 
     $fileData = @file_get_contents($file['tmp_name']);
     if ($fileData === false) {
-        $errorDetail = "Hindi mabasa ang uploaded file mula sa temporary folder.";
+        $errorDetail = "Unable to read uploaded file from the temporary directory.";
         return '';
     }
 
@@ -106,7 +107,7 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', 
     curl_close($ch);
 
     if ($response === false) {
-        $errorDetail = "cURL error sa Supabase Storage: " . ($curlErr !== '' ? $curlErr : 'Unknown error');
+        $errorDetail = "Supabase Storage cURL error: " . ($curlErr !== '' ? $curlErr : 'Unknown error');
         return '';
     }
 
@@ -123,27 +124,28 @@ function uploadMealPhotoToSupabase(array $file, string $bucket = 'meal-photos', 
     return '';
 }
 
-// Kunin ang badge counts para sa sidebar
+// Fetch sidebar badge counts
 $unread_count = 0;
 $pending_appointments_count = 0;
 try {
     $count_stmt = $conn->prepare("SELECT COUNT(*) as total FROM messages WHERE receiver_id = ? AND status = 0");
     $count_stmt->execute([$nutri_id]);
-    if ($row = $count_stmt->fetch()) {
+    if ($row = $count_stmt->fetch(PDO::FETCH_ASSOC)) {
         $unread_count = (int)$row['total'];
     }
 
     $app_count_stmt = $conn->prepare("SELECT COUNT(*) as total FROM appointments WHERE nutritionist_id = ? AND status = 'pending'");
     $app_count_stmt->execute([$nutri_id]);
-    if ($app_row = $app_count_stmt->fetch()) {
+    if ($app_row = $app_count_stmt->fetch(PDO::FETCH_ASSOC)) {
         $pending_appointments_count = (int)$app_row['total'];
     }
-} catch (Exception $e) {}
+} catch (Exception $e) {
+}
 
 if (isset($_POST['add_meal'])) {
     $title = trim($_POST['title'] ?? '');
     $description = trim($_POST['description'] ?? '');
-    $goal = $_POST['goal'] ?? 'Balanced';
+    $goal = trim($_POST['goal'] ?? 'Balanced');
     $calories = (int)($_POST['calories'] ?? 0);
     $photo_path = "";
     $uploadWarning = "";
@@ -152,9 +154,13 @@ if (isset($_POST['add_meal'])) {
     $uploadErrorCode  = (int)($_FILES['photo']['error'] ?? UPLOAD_ERR_NO_FILE);
     $uploadedSize     = (int)($_FILES['photo']['size'] ?? 0);
 
-    if ($hasSelectedPhoto && $uploadErrorCode === UPLOAD_ERR_OK) {
+    if ($title === '') {
+        $uploadWarning = "Meal title is required.";
+    } elseif ($calories <= 0) {
+        $uploadWarning = "Please enter a valid calorie value greater than zero.";
+    } elseif ($hasSelectedPhoto && $uploadErrorCode === UPLOAD_ERR_OK) {
         if ($uploadedSize > MAX_MEAL_PHOTO_BYTES) {
-            $uploadWarning = "Lumampas sa 10 MB limit ang napiling meal photo.";
+            $uploadWarning = "Selected meal photo exceeds the 10 MB size limit.";
         } else {
             $supabaseErr = null;
             $photo_path = uploadMealPhotoToSupabase($_FILES['photo'], 'meal-photos', $supabaseErr);
@@ -170,15 +176,15 @@ if (isset($_POST['add_meal'])) {
 
                 if (@move_uploaded_file($_FILES["photo"]["tmp_name"], $target_file)) {
                     $photo_path = "uploads/meals/" . $file_name;
-                    $uploadWarning = "Na-save sa local folder ang image dahil nag-fail ang Supabase Storage upload (" . ($supabaseErr ?? 'check bucket/key') . "). Hindi ito magiging persistent kung mag-restart ang server.";
+                    $uploadWarning = "Saved to local storage because Supabase Storage upload failed (" . ($supabaseErr ?? 'check bucket or credentials') . "). Local files may not persist across server restarts.";
                 } else {
-                    $uploadWarning = "Hindi na-upload ang image: " . ($supabaseErr ?? 'Unknown upload failure');
+                    $uploadWarning = "Failed to upload meal photo: " . ($supabaseErr ?? 'Unknown upload failure');
                 }
             }
         }
     } elseif ($hasSelectedPhoto && $uploadErrorCode !== UPLOAD_ERR_NO_FILE) {
         if ($uploadErrorCode === UPLOAD_ERR_INI_SIZE || $uploadErrorCode === UPLOAD_ERR_FORM_SIZE) {
-            $uploadWarning = "Masyadong malaki ang file para sa kasalukuyang server limit (maximum 10 MB). Subukang pumili ng mas magaan na larawan.";
+            $uploadWarning = "The selected photo exceeds the server upload limit (maximum 10 MB). Please choose a smaller image.";
         } else {
             $uploadWarning = "File upload error code: {$uploadErrorCode}.";
         }
@@ -194,9 +200,8 @@ if (isset($_POST['add_meal'])) {
             if ($stmt->execute([$next_id, $title, $description, $goal, $calories, $photo_path])) {
                 header("Location: dashboard.php?msg=added");
                 exit();
-            } else {
-                $message = "Error occurred while adding meal.";
             }
+            $message = "An error occurred while saving the meal plan.";
         } catch (PDOException $e) {
             $message = "Database error: " . $e->getMessage();
         }
@@ -205,146 +210,626 @@ if (isset($_POST['add_meal'])) {
     }
 }
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Add New Meal Plan | Nutritionist Portal</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🩺</text></svg>">
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
-    <style>
-        :root {
-            --navy: #0f3a2e;
-            --teal: #0d9488;
-            --cream: #f4fbf7;
-            --card: #ffffff;
-            --text: #112d25;
-            --border: #dbece5;
-            --radius: 18px;
-            --danger: #dc2626;
-        }
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: 'Plus Jakarta Sans', sans-serif; background: var(--cream); color: var(--text); overflow: hidden; }
-        .app { height: 100vh; display: flex; overflow: hidden; }
-        
-        /* SIDEBAR - Fixed */
-        .sidebar {
-            width: 260px; flex: 0 0 260px; height: 100vh; position: sticky; top: 0;
-            background: linear-gradient(180deg, var(--navy), #0a2820); color: #fff; padding: 24px 18px; 
-            display: flex; flex-direction: column; overflow: hidden; z-index: 20;
-        }
-        .brand { display: flex; align-items: center; gap: 12px; padding: 6px 10px 28px; flex-shrink: 0; }
-        .brand-icon { width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; background: rgba(255,255,255,.12); font-size: 23px; }
-        .brand strong { display: block; font-size: 17px; font-family: 'Plus Jakarta Sans', sans-serif; } 
-        .brand span { display: block; color: #99f6e4; font-size: 12px; margin-top: 2px; font-family: 'Plus Jakarta Sans', sans-serif; }
-        .nav-label { padding: 0 12px 8px; color: #80e0d0; text-transform: uppercase; font-size: 10px; font-weight: 800; letter-spacing: .11em; flex-shrink: 0; }
-        .nav { display: grid; gap: 6px; flex-shrink: 0; }
-        .nav a { display: flex; align-items: center; gap: 12px; text-decoration: none; padding: 13px 12px; border-radius: 12px; color: #e6fffa; font-size: 14px; font-weight: 650; font-family: 'Plus Jakarta Sans', sans-serif; }
-        .nav a.active { background: rgba(255,255,255,.14); color: #fff; }
-        .nav-icon { width: 24px; text-align: center; font-size: 17px; }
-        .nav-badge { margin-left: auto; background: var(--danger); color: #fff; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; }
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Add New Meal Plan | Nutritionist Portal</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🩺</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
+<style nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+:root {
+  --navy: #0f3a2e;
+  --navy-2: #0a2820;
+  --teal: #0d9488;
+  --teal-dark: #0f766e;
+  --teal-soft: #ccfbf1;
+  --cream: #f4fbf7;
+  --card: #ffffff;
+  --text: #112d25;
+  --muted: #5c736c;
+  --border: #dbece5;
+  --radius: 18px;
+  --danger: #dc2626;
+}
 
-        .sidebar-bottom { margin-top: auto; border-top: 1px solid rgba(255,255,255,.1); padding-top: 16px; flex-shrink: 0; }
-        .sidebar-bottom a.logout {
-            display: flex; align-items: center; gap: 12px; text-decoration: none; padding: 13px 12px;
-            border-radius: 12px; color: #f8d7da !important; font-size: 14px; font-weight: 650;
-            font-family: 'Plus Jakarta Sans', sans-serif; transition: background .2s, transform .2s;
-        }
-        .sidebar-bottom a.logout:hover { background: rgba(220,53,69,.2); transform: translateX(2px); }
-        
-        /* MAIN WORKSPACE */
-        .main { flex: 1; padding: 36px 48px; height: 100vh; overflow-y: auto; }
-        .page-title { font-size: 24px; font-weight: 800; margin-bottom: 24px; color: var(--text); }
-        
-        .grid-container {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 28px;
-            align-items: start;
-            padding-bottom: 40px;
-        }
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 
-        .form-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 32px; box-shadow: 0 10px 25px rgba(0,0,0,0.03); }
-        .form-card h2 { margin-bottom: 20px; font-size: 20px; font-weight: 700; }
-        
-        .form-group { margin-bottom: 16px; }
-        .form-group label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 6px; }
-        .field-hint { display: block; font-size: 11.5px; color: #64748b; margin-top: 6px; }
-        .form-group input, .form-group select, .form-group textarea {
-            width: 100%; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); font-size: 14px; font-family: inherit; outline: none; transition: .2s;
-        }
-        .form-group input:focus, .form-group select:focus, .form-group textarea:focus {
-            border-color: var(--teal); box-shadow: 0 0 0 3px rgba(13,148,136,0.12);
-        }
-        .btn { background: var(--teal); color: #fff; border: none; padding: 12px; width: 100%; border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 15px; margin-top: 10px; transition: .2s; }
-        .btn:hover { background: #0f766e; }
-        .btn:disabled { opacity: 0.7; cursor: not-allowed; }
-        .btn-back { display: block; text-align: center; margin-top: 15px; color: #64748b; text-decoration: none; font-size: 14px; }
-        .alert-error { color: #dc2626; background: #fef2f2; border: 1px solid #fecaca; padding: 12px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; line-height: 1.45; }
+body {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--cream);
+  color: var(--text);
+  overflow: hidden;
+}
 
-        .preview-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px; box-shadow: 0 10px 25px rgba(0,0,0,0.03); }
-        .preview-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; border-bottom: 1px solid #eef2f7; padding-bottom: 12px; }
-        .preview-header h3 { font-size: 16px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; }
-        .preview-badge-live { background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 12px; display: inline-flex; align-items: center; gap: 5px; }
+button,
+input,
+select,
+textarea,
+a {
+  font: inherit;
+}
 
-        .meal-preview-box { border: 1px dashed var(--border); border-radius: 14px; padding: 20px; background: #fafdfb; text-align: center; }
-        .preview-img-wrapper { width: 100%; height: 200px; border-radius: 12px; background: #e2e8f0; overflow: hidden; display: flex; align-items: center; justify-content: center; margin-bottom: 16px; border: 1px solid #e2e8f0; }
-        .preview-img-wrapper img { width: 100%; height: 100%; object-fit: cover; display: none; }
-        .preview-img-wrapper .placeholder-icon { font-size: 36px; color: #94a3b8; }
-        
-        .preview-title { font-size: 18px; font-weight: 800; color: #1e293b; margin-bottom: 8px; word-break: break-word; }
-        .preview-goal { display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; border-radius: 20px; background: #eff6ff; color: #1d4ed8; font-size: 12px; font-weight: 700; margin-bottom: 14px; }
-        .preview-calories { font-size: 15px; font-weight: 800; color: #111827; margin-bottom: 14px; }
-        .preview-calories span { font-weight: 600; color: #64748b; font-size: 12px; }
-        .preview-desc { font-size: 13px; color: #64748b; line-height: 1.5; text-align: left; background: #ffffff; padding: 12px; border-radius: 10px; border: 1px solid #f1f5f9; min-height: 60px; word-break: break-word; }
+a {
+  color: inherit;
+  text-decoration: none;
+}
 
-        /* LOGOUT MODAL STYLES */
-        .logout-modal-overlay {
-          position: fixed; inset: 0; background: rgba(15, 58, 46, 0.5); backdrop-filter: blur(4px);
-          display: flex; align-items: center; justify-content: center; z-index: 9999;
-          opacity: 0; visibility: hidden; transition: opacity 0.25s ease, visibility 0.25s ease;
-        }
-        .logout-modal-overlay.active { opacity: 1; visibility: visible; }
-        .logout-modal-card {
-          background: #ffffff; width: 90%; max-width: 380px; border-radius: 20px; padding: 28px 24px;
-          text-align: center; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2); transform: scale(0.85);
-          transition: transform 0.25s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-        }
-        .logout-modal-overlay.active .logout-modal-card { transform: scale(1); }
-        .logout-modal-icon {
-          width: 56px; height: 56px; background: #fef2f2; color: #dc2626; font-size: 26px;
-          border-radius: 50%; display: grid; place-items: center; margin: 0 auto 16px;
-        }
-        .logout-modal-card h3 { margin: 0 0 8px; font-size: 20px; font-weight: 700; color: #112d25; }
-        .logout-modal-card p { margin: 0 0 24px; font-size: 14px; color: #5c736c; line-height: 1.5; }
-        .logout-modal-actions { display: flex; gap: 12px; }
-        .btn-modal-cancel {
-          flex: 1; height: 44px; background: #f4fbf7; color: #112d25; border: 1px solid #dbece5;
-          border-radius: 12px; font-weight: 650; font-size: 14px; cursor: pointer; transition: background 0.2s;
-        }
-        .btn-modal-cancel:hover { background: #e6fffa; }
-        .btn-modal-logout {
-          flex: 1; height: 44px; background: #dc2626; color: #ffffff; border: none; border-radius: 12px;
-          font-weight: 650; font-size: 14px; display: inline-flex; align-items: center; justify-content: center;
-          text-decoration: none; transition: background 0.2s, transform 0.2s;
-        }
-        .btn-modal-logout:hover { background: #b91c1c; transform: translateY(-1px); }
+.app {
+  height: 100vh;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
 
-        @media (max-width: 900px) {
-            body { overflow: auto; }
-            .app { height: auto; overflow: auto; }
-            .sidebar { height: auto; position: relative; }
-            .main { height: auto; overflow: visible; }
-            .grid-container { grid-template-columns: 1fr; }
-        }
-    </style>
+/* Sidebar */
+.sidebar {
+  width: 260px;
+  flex: 0 0 260px;
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  background: linear-gradient(180deg, var(--navy), var(--navy-2));
+  color: #ffffff;
+  padding: 24px 18px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 20;
+  transition: transform 0.25s ease;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px 28px;
+  flex-shrink: 0;
+}
+
+.brand-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 22px;
+}
+
+.brand strong {
+  display: block;
+  font-size: 17px;
+  letter-spacing: -0.2px;
+}
+
+.brand span {
+  display: block;
+  color: #99f6e4;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.nav-label {
+  padding: 0 12px 8px;
+  color: #80e0d0;
+  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  flex-shrink: 0;
+}
+
+.nav {
+  display: grid;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nav a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 12px;
+  border-radius: 12px;
+  color: #e6fffa;
+  font-size: 14px;
+  font-weight: 600;
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.nav a:hover {
+  background: rgba(255, 255, 255, 0.09);
+  transform: translateX(2px);
+}
+
+.nav a.active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.nav-icon {
+  width: 24px;
+  text-align: center;
+  font-size: 16px;
+}
+
+.nav-badge {
+  margin-left: auto;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.sidebar-bottom {
+  margin-top: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 16px;
+  flex-shrink: 0;
+}
+
+.sidebar-bottom a.logout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 12px;
+  border-radius: 12px;
+  color: #f8d7da !important;
+  font-size: 14px;
+  font-weight: 600;
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.sidebar-bottom a.logout:hover {
+  background: rgba(220, 53, 69, 0.2);
+  transform: translateX(2px);
+}
+
+/* Main Workspace */
+.main {
+  flex: 1;
+  min-width: 0;
+  padding: 32px clamp(18px, 4vw, 48px) 44px;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.menu-btn {
+  display: none;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 18px;
+}
+
+.page-title {
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 800;
+  color: var(--text);
+  letter-spacing: -0.6px;
+}
+
+.grid-container {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px;
+  align-items: start;
+  padding-bottom: 40px;
+}
+
+.form-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 32px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.03);
+}
+
+.form-card h2 {
+  margin-bottom: 20px;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.form-group {
+  margin-bottom: 16px;
+}
+
+.form-group label {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.field-hint {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.form-group input,
+.form-group select,
+.form-group textarea {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--text);
+  background: #ffffff;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.12);
+}
+
+.btn {
+  background: var(--teal);
+  color: #ffffff;
+  border: none;
+  padding: 12px;
+  width: 100%;
+  border-radius: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  font-size: 15px;
+  margin-top: 10px;
+  transition: background 0.2s ease;
+}
+
+.btn:hover {
+  background: var(--teal-dark);
+}
+
+.btn:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.btn-back {
+  display: block;
+  text-align: center;
+  margin-top: 15px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.btn-back:hover {
+  color: var(--text);
+}
+
+.alert-error {
+  color: #dc2626;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  padding: 12px 14px;
+  border-radius: 10px;
+  margin-bottom: 16px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.alert-error.is-hidden {
+  display: none;
+}
+
+/* Preview Card */
+.preview-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 28px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.03);
+}
+
+.preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+  border-bottom: 1px solid #eef2f7;
+  padding-bottom: 12px;
+}
+
+.preview-header h3 {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.preview-badge-live {
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.meal-preview-box {
+  border: 1px dashed var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  background: #fafdfb;
+  text-align: center;
+}
+
+.preview-img-wrapper {
+  width: 100%;
+  height: 200px;
+  border-radius: 12px;
+  background: #e2e8f0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 16px;
+  border: 1px solid #e2e8f0;
+}
+
+.preview-img-wrapper img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: none;
+}
+
+.preview-img-wrapper img.is-visible {
+  display: block;
+}
+
+.preview-img-wrapper .placeholder-icon {
+  font-size: 36px;
+  color: #94a3b8;
+}
+
+.preview-img-wrapper .placeholder-icon.is-hidden {
+  display: none;
+}
+
+.preview-title {
+  font-size: 18px;
+  font-weight: 800;
+  color: #1e293b;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+
+.preview-goal {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 20px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 14px;
+}
+
+.preview-calories {
+  font-size: 15px;
+  font-weight: 800;
+  color: #111827;
+  margin-bottom: 14px;
+}
+
+.preview-calories span {
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.preview-desc {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+  text-align: left;
+  background: #ffffff;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid #f1f5f9;
+  min-height: 60px;
+  word-break: break-word;
+}
+
+/* Logout Modal */
+.logout-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 58, 46, 0.5);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.25s ease, visibility 0.25s ease;
+}
+
+.logout-modal-overlay.active {
+  opacity: 1;
+  visibility: visible;
+}
+
+.logout-modal-card {
+  background: #ffffff;
+  width: 90%;
+  max-width: 380px;
+  border-radius: 20px;
+  padding: 28px 24px;
+  text-align: center;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2);
+  transform: scale(0.88);
+  transition: transform 0.25s ease;
+}
+
+.logout-modal-overlay.active .logout-modal-card {
+  transform: scale(1);
+}
+
+.logout-modal-icon {
+  width: 56px;
+  height: 56px;
+  background: #fef2f2;
+  color: #dc2626;
+  font-size: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 16px;
+}
+
+.logout-modal-card h3 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.logout-modal-card p {
+  margin: 0 0 24px;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.logout-modal-actions {
+  display: flex;
+  gap: 12px;
+}
+
+.btn-modal-cancel {
+  flex: 1;
+  height: 44px;
+  background: var(--cream);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-weight: 650;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.btn-modal-cancel:hover {
+  background: var(--teal-soft);
+}
+
+.btn-modal-logout {
+  flex: 1;
+  height: 44px;
+  background: #dc2626;
+  color: #ffffff;
+  border: none;
+  border-radius: 12px;
+  font-weight: 650;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-modal-logout:hover {
+  background: #b91c1c;
+}
+
+.overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 40, 32, 0.42);
+  z-index: 15;
+}
+
+.overlay.show {
+  display: block;
+}
+
+@media (max-width: 900px) {
+  body {
+    overflow: auto;
+  }
+
+  .app {
+    height: auto;
+    overflow: auto;
+    display: block;
+  }
+
+  .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    height: 100vh;
+    transform: translateX(-105%);
+    box-shadow: 20px 0 40px rgba(0, 0, 0, 0.16);
+  }
+
+  .sidebar.open {
+    transform: translateX(0);
+  }
+
+  .main {
+    height: auto;
+    overflow: visible;
+    padding: 20px 16px 40px;
+  }
+
+  .menu-btn {
+    display: grid;
+    place-items: center;
+  }
+
+  .grid-container {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
 </head>
 <body>
 
 <div class="app">
+  <div class="overlay" id="overlay" aria-hidden="true"></div>
+
   <!-- SIDEBAR NAVIGATION -->
   <aside class="sidebar" id="sidebar" aria-label="Main navigation">
     <div class="brand">
@@ -361,99 +846,104 @@ if (isset($_POST['add_meal'])) {
       <a href="leaderboard.php"><span class="nav-icon">🏆</span>Leaderboard</a>
       <a href="appointments.php">
         <span class="nav-icon">📅</span>Appointments
-        <?php if(isset($pending_appointments_count) && $pending_appointments_count > 0): ?>
+        <?php if ($pending_appointments_count > 0): ?>
           <span class="nav-badge"><?php echo $pending_appointments_count; ?></span>
         <?php endif; ?>
       </a>
       <a href="add_meal.php" class="active"><span class="nav-icon">🍲</span>Add Meal</a>
       <a href="inbox.php">
         <span class="nav-icon">📥</span>Inbox
-        <?php if(isset($unread_count) && $unread_count > 0): ?>
+        <?php if ($unread_count > 0): ?>
           <span class="nav-badge"><?php echo $unread_count; ?></span>
         <?php endif; ?>
       </a>
       <a href="profile.php"><span class="nav-icon">👤</span>My Profile</a>
     </nav>
     <div class="sidebar-bottom">
-      <a class="logout" href="javascript:void(0);" onclick="showLogoutModal();"><span class="nav-icon">↪</span>Logout</a>
+      <a class="logout" href="javascript:void(0);" id="logoutTriggerBtn"><span class="nav-icon">↪</span>Logout</a>
     </div>
   </aside>
 
   <main class="main">
-    <h1 class="page-title">Add Meal Plan</h1>
-    
+    <div class="page-header">
+      <button class="menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-expanded="false">☰</button>
+      <h1 class="page-title">Add Meal Plan</h1>
+    </div>
+
     <div class="grid-container">
-        <div class="form-card">
-            <h2>Meal Details</h2>
-            
-            <?php if (!empty($message)): ?>
-                <div class="alert-error"><?= htmlspecialchars($message) ?></div>
-            <?php endif; ?>
+      <div class="form-card">
+        <h2>Meal Details</h2>
 
-            <form id="nutriMealForm" method="POST" enctype="multipart/form-data">
-                <input type="hidden" name="add_meal" value="1">
-                <div class="form-group">
-                    <label>Meal Title</label>
-                    <input type="text" id="inputTitle" name="title" required placeholder="e.g. Keto Breakfast">
-                </div>
-                
-                <div class="form-group">
-                    <label>Goal</label>
-                    <select id="inputGoal" name="goal">
-                        <option value="Weight Loss">Weight Loss</option>
-                        <option value="Muscle Building">Muscle Building</option>
-                        <option value="Balanced" selected>Balanced</option>
-                    </select>
-                </div>
-                
-                <div class="form-group">
-                    <label>Calories (kcal)</label>
-                    <input type="number" id="inputCalories" name="calories" required placeholder="e.g. 450">
-                </div>
-                
-                <div class="form-group">
-                    <label>Description</label>
-                    <textarea id="inputDescription" name="description" rows="4" placeholder="Brief description of ingredients or preparation..."></textarea>
-                </div>
-                
-                <div class="form-group">
-                    <label>Meal Photo (Up to 10 MB)</label>
-                    <input type="file" id="inputPhoto" name="photo" accept="image/*">
-                    <span class="field-hint">Supported: JPG, PNG, WEBP, GIF (up to 10 MB). Large photos are auto-optimized if needed.</span>
-                </div>
-                
-                <button type="submit" id="saveNutriMealBtn" class="btn">Save Meal Plan</button>
-                <a href="dashboard.php" class="btn-back">Cancel</a>
-            </form>
+        <div id="clientValidationAlert" class="alert-error is-hidden" role="alert"></div>
+
+        <?php if (!empty($message)): ?>
+          <div class="alert-error"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8') ?></div>
+        <?php endif; ?>
+
+        <form id="nutriMealForm" method="POST" enctype="multipart/form-data">
+          <input type="hidden" name="add_meal" value="1">
+          <div class="form-group">
+            <label for="inputTitle">Meal Title</label>
+            <input type="text" id="inputTitle" name="title" required placeholder="e.g. Keto Breakfast">
+          </div>
+
+          <div class="form-group">
+            <label for="inputGoal">Goal</label>
+            <select id="inputGoal" name="goal">
+              <option value="Weight Loss">Weight Loss</option>
+              <option value="Muscle Building">Muscle Building</option>
+              <option value="Balanced" selected>Balanced</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="inputCalories">Calories (kcal)</label>
+            <input type="number" id="inputCalories" name="calories" min="1" required placeholder="e.g. 450">
+          </div>
+
+          <div class="form-group">
+            <label for="inputDescription">Description</label>
+            <textarea id="inputDescription" name="description" rows="4" placeholder="Brief description of ingredients or preparation..."></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="inputPhoto">Meal Photo (Up to 10 MB)</label>
+            <input type="file" id="inputPhoto" name="photo" accept="image/*">
+            <span class="field-hint">Supported: JPG, PNG, WEBP, GIF (up to 10 MB). Large photos are auto-optimized if needed.</span>
+          </div>
+
+          <button type="submit" id="saveNutriMealBtn" class="btn">Save Meal Plan</button>
+          <a href="dashboard.php" class="btn-back">Cancel</a>
+        </form>
+      </div>
+
+      <div class="preview-card">
+        <div class="preview-header">
+          <h3>Card Preview</h3>
+          <span class="preview-badge-live"><i class="fa-solid fa-eye"></i> Live View</span>
         </div>
 
-        <div class="preview-card">
-            <div class="preview-header">
-                <h3>Card Preview</h3>
-                <span class="preview-badge-live"><i class="fa-solid fa-eye"></i> Live View</span>
-            </div>
+        <div class="meal-preview-box">
+          <div class="preview-img-wrapper">
+            <i class="fa-solid fa-utensils placeholder-icon" id="previewPlaceholder"></i>
+            <img id="previewImg" src="" alt="Meal Photo Preview">
+          </div>
 
-            <div class="meal-preview-box">
-                <div class="preview-img-wrapper">
-                    <i class="fa-solid fa-utensils placeholder-icon" id="previewPlaceholder"></i>
-                    <img id="previewImg" src="" alt="Meal Photo Preview">
-                </div>
+          <div class="preview-title" id="previewTitle">Untitled Meal</div>
 
-                <div class="preview-title" id="previewTitle">Untitled Meal</div>
+          <div class="preview-goal" id="previewGoal">
+            <i class="fa-solid fa-bullseye"></i> Balanced
+          </div>
 
-                <div class="preview-goal" id="previewGoal">
-                    <i class="fa-solid fa-bullseye"></i> Balanced
-                </div>
+          <div class="preview-calories" id="previewCalories">
+            0 <span>kcal</span>
+          </div>
 
-                <div class="preview-calories" id="previewCalories">
-                    0 <span>kcal</span>
-                </div>
-
-                <div class="preview-desc" id="previewDesc">
-                    Meal description will appear here as you type...
-                </div>
-            </div>
+          <div class="preview-desc" id="previewDesc">
+            Meal description will appear here as you type...
+          </div>
         </div>
+      </div>
     </div>
   </main>
 </div>
@@ -465,179 +955,249 @@ if (isset($_POST['add_meal'])) {
     <h3>Confirm Logout</h3>
     <p>Are you sure you want to log out of your session?</p>
     <div class="logout-modal-actions">
-      <button class="btn-modal-cancel" onclick="closeLogoutModal();">Cancel</button>
+      <button type="button" class="btn-modal-cancel" id="cancelLogoutBtn">Cancel</button>
       <a href="../auth/logout.php" class="btn-modal-logout">Yes, Logout</a>
     </div>
   </div>
 </div>
 
-<script>
-    const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
-    const TARGET_UPLOAD_BYTES = 1.5 * 1024 * 1024; // ~1.5 MB safe threshold for strict hosts
+<script nonce="<?= htmlspecialchars($nonce, ENT_QUOTES, 'UTF-8') ?>">
+document.addEventListener('DOMContentLoaded', function () {
+  const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+  const TARGET_UPLOAD_BYTES = 1.5 * 1024 * 1024; // ~1.5 MB safe threshold
 
-    function showLogoutModal() {
-      document.getElementById('logoutModal').classList.add('active');
-    }
+  const logoutModal = document.getElementById('logoutModal');
+  const logoutTriggerBtn = document.getElementById('logoutTriggerBtn');
+  const cancelLogoutBtn = document.getElementById('cancelLogoutBtn');
 
-    function closeLogoutModal() {
-      document.getElementById('logoutModal').classList.remove('active');
-    }
+  function showLogoutModal() {
+    logoutModal?.classList.add('active');
+  }
 
-    document.getElementById('logoutModal').addEventListener('click', function(e) {
-      if (e.target === this) {
-        closeLogoutModal();
-      }
+  function closeLogoutModal() {
+    logoutModal?.classList.remove('active');
+  }
+
+  logoutTriggerBtn?.addEventListener('click', function (e) {
+    e.preventDefault();
+    showLogoutModal();
+  });
+
+  cancelLogoutBtn?.addEventListener('click', closeLogoutModal);
+
+  logoutModal?.addEventListener('click', function (e) {
+    if (e.target === this) closeLogoutModal();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeLogoutModal();
+  });
+
+  const sidebar = document.getElementById('sidebar');
+  const overlay = document.getElementById('overlay');
+  const menuBtn = document.getElementById('menuBtn');
+
+  function setMenu(open) {
+    if (!sidebar || !overlay || !menuBtn) return;
+    sidebar.classList.toggle('open', open);
+    overlay.classList.toggle('show', open);
+    menuBtn.setAttribute('aria-expanded', String(open));
+    overlay.setAttribute('aria-hidden', String(!open));
+  }
+
+  menuBtn?.addEventListener('click', function () {
+    setMenu(!sidebar.classList.contains('open'));
+  });
+
+  overlay?.addEventListener('click', function () {
+    setMenu(false);
+  });
+
+  sidebar?.querySelectorAll('a').forEach(function (link) {
+    link.addEventListener('click', function () {
+      if (window.innerWidth <= 900) setMenu(false);
     });
+  });
 
-    const nutriMealForm = document.getElementById('nutriMealForm');
-    const saveNutriMealBtn = document.getElementById('saveNutriMealBtn');
-    const inputTitle = document.getElementById('inputTitle');
-    const inputGoal = document.getElementById('inputGoal');
-    const inputCalories = document.getElementById('inputCalories');
-    const inputDescription = document.getElementById('inputDescription');
-    const inputPhoto = document.getElementById('inputPhoto');
+  window.addEventListener('resize', function () {
+    if (window.innerWidth > 900) setMenu(false);
+  });
 
-    const previewTitle = document.getElementById('previewTitle');
-    const previewGoal = document.getElementById('previewGoal');
-    const previewCalories = document.getElementById('previewCalories');
-    const previewDesc = document.getElementById('previewDesc');
-    const previewImg = document.getElementById('previewImg');
-    const previewPlaceholder = document.getElementById('previewPlaceholder');
+  const nutriMealForm = document.getElementById('nutriMealForm');
+  const saveNutriMealBtn = document.getElementById('saveNutriMealBtn');
+  const validationAlert = document.getElementById('clientValidationAlert');
+  const inputTitle = document.getElementById('inputTitle');
+  const inputGoal = document.getElementById('inputGoal');
+  const inputCalories = document.getElementById('inputCalories');
+  const inputDescription = document.getElementById('inputDescription');
+  const inputPhoto = document.getElementById('inputPhoto');
 
-    function optimizeImageIfNeeded(file) {
-      return new Promise((resolve) => {
-        if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/gif') {
-          resolve(file);
-          return;
-        }
+  const previewTitle = document.getElementById('previewTitle');
+  const previewGoal = document.getElementById('previewGoal');
+  const previewCalories = document.getElementById('previewCalories');
+  const previewDesc = document.getElementById('previewDesc');
+  const previewImg = document.getElementById('previewImg');
+  const previewPlaceholder = document.getElementById('previewPlaceholder');
 
-        if (file.size <= TARGET_UPLOAD_BYTES) {
-          resolve(file);
-          return;
-        }
+  function showValidationError(msg) {
+    if (!validationAlert) return;
+    validationAlert.textContent = msg;
+    validationAlert.classList.remove('is-hidden');
+  }
 
-        const img = new Image();
-        const reader = new FileReader();
+  function clearValidationError() {
+    if (!validationAlert) return;
+    validationAlert.textContent = '';
+    validationAlert.classList.add('is-hidden');
+  }
 
-        reader.onload = (e) => {
-          img.onload = () => {
-            const maxDim = 1600;
-            let width = img.width;
-            let height = img.height;
+  function resetPhotoPreview() {
+    if (previewImg) {
+      previewImg.src = '';
+      previewImg.classList.remove('is-visible');
+    }
+    previewPlaceholder?.classList.remove('is-hidden');
+  }
 
-            if (width > maxDim || height > maxDim) {
-              if (width >= height) {
-                height = Math.round((height * maxDim) / width);
-                width = maxDim;
-              } else {
-                width = Math.round((width * maxDim) / height);
-                height = maxDim;
-              }
+  function optimizeImageIfNeeded(file) {
+    return new Promise(function (resolve) {
+      if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/gif') {
+        resolve(file);
+        return;
+      }
+
+      if (file.size <= TARGET_UPLOAD_BYTES) {
+        resolve(file);
+        return;
+      }
+
+      const img = new Image();
+      const reader = new FileReader();
+
+      reader.onload = function (e) {
+        img.onload = function () {
+          const maxDim = 1600;
+          let width = img.width;
+          let height = img.height;
+
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
             }
+          }
 
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(file);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+
+          const mime = file.type === 'image/png' ? 'image/jpeg' : file.type;
+          canvas.toBlob(function (blob) {
+            if (!blob || blob.size >= file.size) {
               resolve(file);
               return;
             }
-            ctx.drawImage(img, 0, 0, width, height);
-
-            const mime = file.type === 'image/png' ? 'image/jpeg' : file.type;
-            canvas.toBlob((blob) => {
-              if (!blob || blob.size >= file.size) {
-                resolve(file);
-                return;
-              }
-              const baseName = file.name.replace(/\.[^.]+$/, '');
-              const newExt = mime === 'image/webp' ? 'webp' : 'jpg';
-              const optimizedFile = new File([blob], `${baseName}.${newExt}`, {
-                type: mime,
-                lastModified: Date.now(),
-              });
-              resolve(optimizedFile);
-            }, mime, 0.82);
-          };
-          img.onerror = () => resolve(file);
-          img.src = e.target.result;
+            const baseName = file.name.replace(/\.[^.]+$/, '');
+            const newExt = mime === 'image/webp' ? 'webp' : 'jpg';
+            const optimizedFile = new File([blob], baseName + '.' + newExt, {
+              type: mime,
+              lastModified: Date.now()
+            });
+            resolve(optimizedFile);
+          }, mime, 0.82);
         };
+        img.onerror = function () { resolve(file); };
+        img.src = e.target.result;
+      };
 
-        reader.onerror = () => resolve(file);
-        reader.readAsDataURL(file);
-      });
+      reader.onerror = function () { resolve(file); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  inputTitle?.addEventListener('input', function () {
+    clearValidationError();
+    if (previewTitle) previewTitle.textContent = inputTitle.value.trim() || 'Untitled Meal';
+  });
+
+  inputGoal?.addEventListener('change', function () {
+    if (previewGoal) {
+      previewGoal.innerHTML = '<i class="fa-solid fa-bullseye"></i> ' + inputGoal.value;
     }
+  });
 
-    inputTitle.addEventListener('input', () => {
-        previewTitle.textContent = inputTitle.value.trim() || 'Untitled Meal';
-    });
+  inputCalories?.addEventListener('input', function () {
+    clearValidationError();
+    const val = inputCalories.value ? Number(inputCalories.value).toLocaleString() : '0';
+    if (previewCalories) previewCalories.innerHTML = val + ' <span>kcal</span>';
+  });
 
-    inputGoal.addEventListener('change', () => {
-        previewGoal.innerHTML = `<i class="fa-solid fa-bullseye"></i> ${inputGoal.value}`;
-    });
+  inputDescription?.addEventListener('input', function () {
+    if (previewDesc) {
+      previewDesc.textContent = inputDescription.value.trim() || 'Meal description will appear here as you type...';
+    }
+  });
 
-    inputCalories.addEventListener('input', () => {
-        const val = inputCalories.value ? Number(inputCalories.value).toLocaleString() : '0';
-        previewCalories.innerHTML = `${val} <span>kcal</span>`;
-    });
-
-    inputDescription.addEventListener('input', () => {
-        previewDesc.textContent = inputDescription.value.trim() || 'Meal description will appear here as you type...';
-    });
-
-    inputPhoto.addEventListener('change', function() {
-        const file = this.files[0];
-        if (file) {
-            if (file.size > MAX_BYTES) {
-                alert('Ang napiling larawan ay lampas sa 10 MB limit.');
-                this.value = '';
-                previewImg.src = '';
-                previewImg.style.display = 'none';
-                previewPlaceholder.style.display = 'block';
-                return;
-            }
-            const reader = new FileReader();
-            reader.onload = function(e) {
-                previewImg.src = e.target.result;
-                previewImg.style.display = 'block';
-                previewPlaceholder.style.display = 'none';
-            };
-            reader.readAsDataURL(file);
-        } else {
-            previewImg.src = '';
-            previewImg.style.display = 'none';
-            previewPlaceholder.style.display = 'block';
+  inputPhoto?.addEventListener('change', function () {
+    clearValidationError();
+    const file = this.files && this.files[0];
+    if (file) {
+      if (file.size > MAX_BYTES) {
+        showValidationError('The selected image exceeds the 10 MB file size limit.');
+        this.value = '';
+        resetPhotoPreview();
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function (e) {
+        if (previewImg) {
+          previewImg.src = e.target.result;
+          previewImg.classList.add('is-visible');
         }
-    });
-
-    if (nutriMealForm) {
-        nutriMealForm.addEventListener('submit', async function(e) {
-            const file = inputPhoto && inputPhoto.files && inputPhoto.files[0];
-            if (!file) return;
-
-            if (file.size > MAX_BYTES) {
-                e.preventDefault();
-                alert('Ang napiling larawan ay lampas sa 10 MB limit.');
-                return;
-            }
-
-            if (file.size > TARGET_UPLOAD_BYTES) {
-                e.preventDefault();
-                if (saveNutriMealBtn) {
-                    saveNutriMealBtn.disabled = true;
-                    saveNutriMealBtn.textContent = 'Preparing Photo...';
-                }
-
-                const processedFile = await optimizeImageIfNeeded(file);
-                const dt = new DataTransfer();
-                dt.items.add(processedFile);
-                inputPhoto.files = dt.files;
-
-                nutriMealForm.submit();
-            }
-        });
+        previewPlaceholder?.classList.add('is-hidden');
+      };
+      reader.readAsDataURL(file);
+    } else {
+      resetPhotoPreview();
     }
+  });
+
+  nutriMealForm?.addEventListener('submit', async function (e) {
+    clearValidationError();
+    const file = inputPhoto && inputPhoto.files && inputPhoto.files[0];
+    if (!file) return;
+
+    if (file.size > MAX_BYTES) {
+      e.preventDefault();
+      showValidationError('The selected image exceeds the 10 MB file size limit.');
+      return;
+    }
+
+    if (file.size > TARGET_UPLOAD_BYTES) {
+      e.preventDefault();
+      if (saveNutriMealBtn) {
+        saveNutriMealBtn.disabled = true;
+        saveNutriMealBtn.textContent = 'Preparing Photo...';
+      }
+
+      const processedFile = await optimizeImageIfNeeded(file);
+      const dt = new DataTransfer();
+      dt.items.add(processedFile);
+      inputPhoto.files = dt.files;
+
+      nutriMealForm.submit();
+    }
+  });
+});
 </script>
 
 </body>
